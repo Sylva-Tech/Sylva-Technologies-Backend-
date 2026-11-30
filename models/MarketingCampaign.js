@@ -51,6 +51,7 @@ const marketingCampaignSchema = new mongoose.Schema({
     index: true,
   },
   scheduledAt: { type: Date, default: null, index: true },
+  instagramScheduledAt: { type: Date, default: null, index: true },
   facebookScheduled: { type: Boolean, default: false, index: true },
   timezone: { type: String, enum: ['Africa/Nairobi'], default: 'Africa/Nairobi' },
   approvedAt: { type: Date, default: null },
@@ -66,6 +67,7 @@ const marketingCampaignSchema = new mongoose.Schema({
     externalUrl: { type: String, default: '', maxlength: 2000 },
     message: { type: String, default: '', maxlength: 500 },
     publishedAt: { type: Date, default: null },
+    startedAt: { type: Date, default: null },
   }],
   activity: [{
     action: { type: String, required: true, maxlength: 80 },
