@@ -456,17 +456,10 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
     if (!req.body?.scheduledAt || Number.isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) {
       return res.status(400).json({ success: false, message: 'Choose a valid future publishing date and time.' });
     }
-    // One campaign schedule and one shared creative payload drive both Meta
-    // placements. Facebook is queued with Meta's scheduler; Instagram is
-    // published by Sylva's due-time worker using this exact scheduledAt value.
+    // Facebook and Instagram share one campaign timestamp, but retain
+    // their own platform-specific captions, hashtags and calls to action.
     campaign.scheduledAt = scheduledAt;
     campaign.timezone = 'Africa/Nairobi';
-    if (campaign.platforms.includes('facebook') && campaign.platforms.includes('instagram')) {
-      const sharedContent = campaign.content?.facebook || campaign.content?.instagram || {};
-      campaign.content = campaign.content || {};
-      campaign.content.facebook = sharedContent;
-      campaign.content.instagram = sharedContent;
-    }
     let scheduledFacebookPostId = '';
     const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
       .select('+pageTokenCiphertext +pageTokenIv +pageTokenAuthTag');
