@@ -55,6 +55,8 @@ const marketingCampaignSchema = new mongoose.Schema({
   timezone: { type: String, enum: ['Africa/Nairobi'], default: 'Africa/Nairobi' },
   approvedAt: { type: Date, default: null },
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  reviewedAt: { type: Date, default: null },
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   publishedAt: { type: Date, default: null },
   publishingResults: [{
