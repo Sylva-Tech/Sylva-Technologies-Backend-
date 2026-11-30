@@ -371,12 +371,12 @@ async function publishInstagramMedia(connection, campaign) {
     campaign.content?.headline || campaign.name,
     campaign.content?.body || '',
     platformContent.callToAction || '',
-  ].filter(Boolean).join('\\n\\n');
+  ].filter(Boolean).join('\n\n');
   const hashtagValues = Array.isArray(platformContent.hashtags) ? platformContent.hashtags : [];
   const caption = [
     baseCaption,
     hashtagValues.map((tag) => String(tag).startsWith('#') ? String(tag) : '#' + String(tag)).join(' '),
-  ].filter(Boolean).join('\\n\\n').slice(0, 2200);
+  ].filter(Boolean).join('\n\n').slice(0, 2200);
   if (!caption.trim()) {
     const error = new Error('Add a caption before publishing this Instagram post.');
     error.code = 'INSTAGRAM_CAPTION_REQUIRED';
