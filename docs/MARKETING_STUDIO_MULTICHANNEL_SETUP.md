@@ -30,9 +30,11 @@ All inbox management endpoints require an authenticated Sylva administrator. Out
 
 ## Instagram
 
-Use the existing Sylva Meta app and the official Sylva Technologies Facebook Page connection. The Instagram account must be Professional and linked to that Page. The Page OAuth flow requests optional `instagram_basic`, `instagram_content_publish`, `instagram_manage_messages`, and `pages_manage_metadata` permissions. Meta may require app review/advanced access before real customer accounts can use these permissions.
+Use the existing Sylva Meta app and the official Sylva Technologies Facebook Page connection. The Instagram account must be a Professional account linked to that Page. The Facebook Login OAuth request asks for the existing Page publishing permissions `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts`, plus only the Instagram permissions used by this workflow: `instagram_basic` and `instagram_content_publish`.
 
-When the linked Instagram account ID and `instagram_content_publish` permission are both present, the channel status reports `publishing_ready`. An administrator can publish an approved campaign using:
+The OAuth flow deliberately does **not** request `pages_manage_metadata` or `instagram_manage_messages`: neither permission is required for linked Professional account discovery or the current image/Reel publishing workflow. This avoids requesting unrelated permissions and prevents the reported `Invalid Scopes: pages_manage_metadata` authorization failure. Instagram messaging is not implemented by this connection. Meta may require App Review/Advanced Access before accounts outside app roles can use the Instagram permissions.
+
+When the linked Instagram account ID and both Instagram permissions are present, the channel status reports `publishing_ready`. An administrator can publish an approved campaign using:
 
 `POST /api/marketing-studio/campaigns/:id/publish/instagram`
 
