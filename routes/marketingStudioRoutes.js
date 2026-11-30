@@ -9,7 +9,7 @@ const Product = require('../models/Product');
 const MetaPageConnection = require('../models/MetaPageConnection');
 const TikTokConnection = require('../models/TikTokConnection');
 const { generateMarketingVideoScript } = require('../services/marketingVideoAI');
-const { schedulePagePost, publishInstagramMedia, getPagePostStatus, deleteScheduledPagePost } = require('../services/metaFacebookService');
+const { schedulePagePost, publishInstagramMedia, refreshInstagramAccount, getPagePostStatus, deleteScheduledPagePost } = require('../services/metaFacebookService');
 
 const router = express.Router();
 const campaignLimiter = rateLimit({
@@ -53,7 +53,7 @@ async function syncDueFacebookPosts() {
     if (!connection) return;
 
     const due = await MarketingCampaign.find({
-      status: 'scheduled',
+      status: { $in: ['scheduled', 'partially_published'] },
       scheduledAt: mongoose.trusted({ $lte: now }),
     }).sort({ scheduledAt: 1 }).limit(50);
 
@@ -65,7 +65,7 @@ async function syncDueFacebookPosts() {
       if (facebookResult) {
         try {
           const remote = await getPagePostStatus(connection, facebookResult.externalId);
-          if (remote?.is_published === true) {
+          if (remote?.is_published === true || String(remote?.is_published).toLowerCase() === 'true') {
             facebookResult.status = 'published';
             facebookResult.externalUrl = safeText(remote.permalink_url, 2000);
             facebookResult.publishedAt = new Date();
@@ -113,8 +113,15 @@ async function syncDueFacebookPosts() {
       const allDirectResolved = directPlatforms.length > 0 && directPlatforms.every((platform) =>
         campaign.publishingResults.some((item) => item.platform === platform && ['published', 'failed'].includes(item.status))
       );
+      const anyDirectPublished = directPlatforms.some((platform) =>
+        campaign.publishingResults.some((item) => item.platform === platform && item.status === 'published')
+      );
       if (allDirectPublished) {
         campaign.status = 'published';
+        campaign.publishedAt = campaign.publishedAt || new Date();
+        changed = true;
+      } else if (anyDirectPublished) {
+        campaign.status = 'partially_published';
         campaign.publishedAt = campaign.publishedAt || new Date();
         changed = true;
       } else if (allDirectResolved && campaign.publishingResults.some((item) =>
@@ -342,6 +349,8 @@ router.post('/campaigns/:id/approve', async (req, res) => {
     const campaign = await MarketingCampaign.findById(req.params.id);
     if (!campaign) return res.status(404).json({ success: false, message: 'Campaign not found.' });
     if (campaign.status !== 'pending_approval') return res.status(409).json({ success: false, message: 'Only submitted campaigns can be approved.' });
+    campaign.reviewedAt = null;
+    campaign.reviewedBy = null;
     campaign.status = 'approved';
     campaign.approvedAt = new Date();
     campaign.approvedBy = req.user._id;
@@ -351,6 +360,22 @@ router.post('/campaigns/:id/approve', async (req, res) => {
     res.json({ success: true, campaign });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Unable to approve campaign.' });
+  }
+});
+
+router.post('/campaigns/:id/review', async (req, res) => {
+  try {
+    const campaign = await MarketingCampaign.findById(req.params.id);
+    if (!campaign) return res.status(404).json({ success: false, message: 'Campaign not found.' });
+    if (campaign.status !== 'approved') return res.status(409).json({ success: false, message: 'Only an approved advert can be marked as reviewed.' });
+    campaign.reviewedAt = new Date();
+    campaign.reviewedBy = req.user._id;
+    campaign.activity.push(activity('advert_reviewed', 'Administrator reviewed the selected platform previews and confirmed the advert is ready to schedule.', req.user._id));
+    await campaign.save();
+    res.json({ success: true, campaign, message: 'Advert review recorded. Scheduling is now enabled.' });
+  } catch (error) {
+    console.error('Marketing advert review failed:', error.message);
+    res.status(500).json({ success: false, message: 'Unable to record advert review.' });
   }
 });
 
@@ -390,6 +415,7 @@ router.post('/campaigns/:id/publish/instagram', async (req, res) => {
     if (!connection) return res.status(409).json({ success: false, code: 'META_PAGE_NOT_CONNECTED', message: 'Connect the official Sylva Facebook Page through Meta first.' });
 
     const result = await publishInstagramMedia(connection, campaign);
+    await connection.save();
     campaign.publishingResults = campaign.publishingResults.filter((item) => item.platform !== 'instagram');
     campaign.publishingResults.push({
       platform: 'instagram',
@@ -408,11 +434,11 @@ router.post('/campaigns/:id/publish/instagram', async (req, res) => {
     res.json({ success: true, campaign, publishingResult: result, message: 'Campaign published to Instagram.' });
   } catch (error) {
     console.error('Instagram campaign publishing failed:', error.code || error.metaCode || 'INSTAGRAM_PUBLISH_FAILED');
-    const known = new Set(['INSTAGRAM_ACCOUNT_NOT_LINKED', 'INSTAGRAM_PERMISSION_MISSING', 'INSTAGRAM_MEDIA_REQUIRED']);
-    res.status(error.code === 'INSTAGRAM_PERMISSION_MISSING' || error.code === 'INSTAGRAM_ACCOUNT_NOT_LINKED' ? 409 : 502).json({
+    const known = new Set(['INSTAGRAM_ACCOUNT_NOT_LINKED', 'INSTAGRAM_ACCOUNT_ID_INVALID', 'INSTAGRAM_PERMISSION_MISSING', 'INSTAGRAM_MEDIA_REQUIRED', 'META_GRAPH_API_ERROR']);
+    res.status(['INSTAGRAM_PERMISSION_MISSING', 'INSTAGRAM_ACCOUNT_NOT_LINKED', 'INSTAGRAM_ACCOUNT_ID_INVALID'].includes(error.code) ? 409 : 502).json({
       success: false,
       code: error.code || 'INSTAGRAM_PUBLISH_FAILED',
-      message: known.has(error.code) ? error.message : 'Instagram could not confirm publication. Check the Instagram account before retrying.',
+      message: known.has(error.code) ? (error.metaCode ? error.message + ' (Meta error ' + error.metaCode + (error.metaSubcode ? '/' + error.metaSubcode : '') + ')' : error.message) : 'Instagram could not confirm publication. Check the Instagram account before retrying.',
     });
   }
 });
@@ -422,6 +448,7 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
     const campaign = await MarketingCampaign.findById(req.params.id);
     if (!campaign) return res.status(404).json({ success: false, message: 'Campaign not found.' });
     if (campaign.status !== 'approved') return res.status(409).json({ success: false, message: 'Approve the campaign before scheduling it.' });
+    if (!campaign.reviewedAt || !campaign.reviewedBy) return res.status(409).json({ success: false, code: 'AD_REVIEW_REQUIRED', message: 'Preview the approved advert and confirm your review before scheduling.' });
     if (!campaign.platforms.some((platform) => ['facebook', 'instagram'].includes(platform))) {
       return res.status(409).json({ success: false, code: 'CHANNEL_SCHEDULING_UNAVAILABLE', message: 'Select Facebook or Instagram to schedule this campaign.' });
     }
@@ -438,10 +465,15 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
       return res.status(409).json({ success: false, code: 'META_PAGE_NOT_CONNECTED', message: 'Connect the official Sylva Technologies Facebook Page and linked Instagram account before scheduling.' });
     }
     if (campaign.platforms.includes('instagram')) {
-      if (!connection.instagramBusinessAccountId ||
-          !connection.grantedPermissions?.includes('instagram_basic') ||
+      if (!connection.grantedPermissions?.includes('instagram_basic') ||
           !connection.grantedPermissions?.includes('instagram_content_publish')) {
         return res.status(409).json({ success: false, code: 'INSTAGRAM_NOT_READY', message: 'Instagram is selected but the linked Professional account or publishing permissions are not ready. Refresh the Meta connection before scheduling both platforms.' });
+      }
+      try {
+        await refreshInstagramAccount(connection);
+        await connection.save();
+      } catch (error) {
+        return res.status(409).json({ success: false, code: error.code || 'INSTAGRAM_ACCOUNT_ID_INVALID', message: error.message || 'Meta could not verify the linked Instagram Professional account ID. Reconnect the official Sylva Page and Instagram account.' });
       }
       const instagramAsset = campaign.assets.find((item) => item.status === 'approved' && ['image', 'poster', 'video'].includes(item.kind) && item.url);
       const instagramMediaUrl = String(instagramAsset?.url || campaign.product?.image || '').trim();
@@ -525,7 +557,8 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
     }
     res.json({ success: true, campaign });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Unable to schedule campaign.' });
+    console.error('Marketing campaign scheduling failed:', error.code || error.metaCode || error.message);
+    res.status(error.code === 'INSTAGRAM_ACCOUNT_ID_INVALID' || error.code === 'INSTAGRAM_ACCOUNT_NOT_LINKED' ? 409 : 500).json({ success: false, code: error.code || 'CAMPAIGN_SCHEDULE_FAILED', message: error.message || 'Unable to schedule campaign.' });
   }
 });
 

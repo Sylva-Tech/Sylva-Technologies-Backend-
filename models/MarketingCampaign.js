@@ -46,7 +46,7 @@ const marketingCampaignSchema = new mongoose.Schema({
   }],
   status: {
     type: String,
-    enum: ['draft', 'pending_approval', 'approved', 'scheduled', 'ready_to_publish', 'published', 'failed', 'paused', 'cancelled', 'rejected'],
+    enum: ['draft', 'pending_approval', 'approved', 'scheduled', 'partially_published', 'ready_to_publish', 'published', 'failed', 'paused', 'cancelled', 'rejected'],
     default: 'draft',
     index: true,
   },
@@ -55,6 +55,8 @@ const marketingCampaignSchema = new mongoose.Schema({
   timezone: { type: String, enum: ['Africa/Nairobi'], default: 'Africa/Nairobi' },
   approvedAt: { type: Date, default: null },
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  reviewedAt: { type: Date, default: null },
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   publishedAt: { type: Date, default: null },
   publishingResults: [{
