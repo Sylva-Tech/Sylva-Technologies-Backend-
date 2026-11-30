@@ -110,12 +110,20 @@ async function syncDueFacebookPosts() {
       const allDirectPublished = directPlatforms.length > 0 && directPlatforms.every((platform) =>
         campaign.publishingResults.some((item) => item.platform === platform && item.status === 'published')
       );
+      const allDirectResolved = directPlatforms.length > 0 && directPlatforms.every((platform) =>
+        campaign.publishingResults.some((item) => item.platform === platform && ['published', 'failed'].includes(item.status))
+      );
       if (allDirectPublished) {
         campaign.status = 'published';
         campaign.publishedAt = campaign.publishedAt || new Date();
         changed = true;
-      } else if (campaign.publishingResults.some((item) => ['facebook', 'instagram'].includes(item.platform) && item.status === 'failed')) {
+      } else if (allDirectResolved && campaign.publishingResults.some((item) =>
+        ['facebook', 'instagram'].includes(item.platform) && item.status === 'failed'
+      )) {
         campaign.status = 'failed';
+        campaign.lastError = campaign.publishingResults
+          .filter((item) => ['facebook', 'instagram'].includes(item.platform) && item.status === 'failed')
+          .map((item) => item.message).join('; ').slice(0, 500);
         changed = true;
       }
       if (changed) await campaign.save();
@@ -131,7 +139,7 @@ async function syncDueFacebookPosts() {
 // this worker publishes Instagram at the same Africa/Nairobi campaign time.
 const scheduledPublishTimer = setInterval(() => {
   syncDueFacebookPosts().catch((error) => console.warn('Marketing schedule worker error:', error.message));
-}, 30000);
+}, 15000);
 if (typeof scheduledPublishTimer.unref === 'function') scheduledPublishTimer.unref();
 
 router.use(protect, adminOnly, campaignLimiter);
