@@ -48,73 +48,90 @@ async function syncDueFacebookPosts() {
   scheduledPublishSyncRunning = true;
   try {
     const now = new Date();
+    // Include both newly split schedules and legacy campaigns that only have scheduledAt.
     const due = await MarketingCampaign.find({
       status: { $in: ['scheduled', 'publishing', 'partially_published'] },
-      scheduledAt: mongoose.trusted({ $lte: now }),
+      $or: [
+        { facebookScheduledAt: mongoose.trusted({ $lte: now }) },
+        { instagramScheduledAt: mongoose.trusted({ $lte: now }) },
+        { scheduledAt: mongoose.trusted({ $lte: now }) },
+      ],
     }).sort({ scheduledAt: 1 }).limit(50);
-    if (!due.length) return;
 
+    if (!due.length) return;
     const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
       .select('+pageTokenCiphertext +pageTokenIv +pageTokenAuthTag');
 
     for (const campaign of due) {
       let changed = false;
-      // Once the approved schedule time has passed, stop presenting the
-      // campaign as merely scheduled. Keep it in Publishing until each
-      // selected platform confirms delivery; never infer publication from time.
-      if (campaign.status === 'scheduled') {
+      const facebookDueAt = campaign.facebookScheduledAt || campaign.scheduledAt;
+      const instagramDueAt = campaign.instagramScheduledAt || campaign.scheduledAt;
+      const facebookDue = campaign.platforms.includes('facebook') && facebookDueAt && facebookDueAt <= now;
+      const instagramDue = campaign.platforms.includes('instagram') && instagramDueAt && instagramDueAt <= now;
+
+      if (campaign.status === 'scheduled' && (facebookDue || instagramDue || campaign.scheduledAt <= now)) {
         campaign.status = 'publishing';
-        campaign.activity.push(activity('publishing_started', 'Scheduled time reached. Waiting for the selected platforms to confirm that the posts are live.', null));
+        campaign.activity.push(activity('publishing_started', 'At least one platform schedule has arrived. Sylva is processing due posts and checking platform confirmations.', null));
         changed = true;
       }
+
       if (!connection) {
         if (changed) await campaign.save();
         continue;
       }
-      const facebookResult = campaign.publishingResults.find((item) =>
-        item.platform === 'facebook' && item.status === 'pending' && item.externalId
-      );
-      if (facebookResult) {
-        try {
-          const remote = await getPagePostStatus(connection, facebookResult.externalId);
-          if (remote?.is_published === true || String(remote?.is_published).toLowerCase() === 'true') {
-            facebookResult.status = 'published';
-            facebookResult.externalUrl = safeText(remote.permalink_url, 2000);
-            facebookResult.publishedAt = new Date();
-            facebookResult.message = 'Published on the official Sylva Technologies Facebook Page.';
-            campaign.activity.push(activity('facebook_published', 'Facebook confirmed that the scheduled Page post is live.', null));
+
+      if (facebookDue) {
+        const facebookResult = campaign.publishingResults.find((item) =>
+          item.platform === 'facebook' && item.status === 'pending' && item.externalId
+        );
+        if (facebookResult) {
+          try {
+            const remote = await getPagePostStatus(connection, facebookResult.externalId);
+            if (remote?.is_published === true || String(remote?.is_published).toLowerCase() === 'true') {
+              facebookResult.status = 'published';
+              facebookResult.externalUrl = safeText(remote.permalink_url, 2000);
+              facebookResult.publishedAt = new Date();
+              facebookResult.message = 'Published on the official Sylva Technologies Facebook Page.';
+              campaign.activity.push(activity('facebook_published', 'Facebook confirmed that the scheduled Page post is live.', null));
+              changed = true;
+            } else {
+              facebookResult.message = 'Facebook has not yet confirmed that the scheduled Page post is live. Sylva will check again.';
+              changed = true;
+            }
+          } catch (error) {
+            facebookResult.message = 'Facebook status check is temporarily unavailable. Sylva will retry automatically.';
             changed = true;
+            console.warn('Facebook scheduled post status check failed:', error.code || error.metaCode || 'META_STATUS_CHECK_FAILED');
           }
-        } catch (error) {
-          console.warn('Facebook scheduled post status check failed:', error.code || error.metaCode || 'META_STATUS_CHECK_FAILED');
         }
       }
 
-      const instagramResult = campaign.publishingResults.find((item) =>
-        item.platform === 'instagram' && item.status === 'pending'
-      );
-      if (instagramResult && campaign.platforms.includes('instagram')) {
-        // Claim the Instagram slot before making the external request to avoid
-        // duplicate posts when the polling worker and an admin refresh overlap.
-        instagramResult.status = 'publishing';
-        instagramResult.message = 'Publishing to Instagram at the approved campaign time.';
-        await campaign.save();
-        try {
-          const published = await publishInstagramMedia(connection, campaign);
-          instagramResult.status = 'published';
-          instagramResult.externalId = published.externalId;
-          instagramResult.externalUrl = published.externalUrl || '';
-          instagramResult.publishedAt = new Date();
-          instagramResult.message = 'Published to the linked Instagram Professional account at the scheduled campaign time.';
-          campaign.activity.push(activity('instagram_published', 'Instagram confirmed the scheduled post or Reel is live.', null));
-          changed = true;
-        } catch (error) {
-          instagramResult.status = 'failed';
-          instagramResult.message = safeText(error.message || 'Instagram publishing failed at the scheduled time.', 500);
-          campaign.lastError = instagramResult.message;
-          campaign.activity.push(activity('instagram_publish_failed', instagramResult.message, null));
-          changed = true;
-          console.error('Scheduled Instagram publishing failed:', error.code || error.metaCode || 'INSTAGRAM_SCHEDULED_PUBLISH_FAILED');
+      if (instagramDue) {
+        const instagramResult = campaign.publishingResults.find((item) =>
+          item.platform === 'instagram' && item.status === 'pending'
+        );
+        if (instagramResult) {
+          // Save the claim before the external request so concurrent pollers cannot double-publish.
+          instagramResult.status = 'publishing';
+          instagramResult.message = 'Publishing to Instagram at its independently scheduled time.';
+          await campaign.save();
+          try {
+            const published = await publishInstagramMedia(connection, campaign);
+            instagramResult.status = 'published';
+            instagramResult.externalId = published.externalId;
+            instagramResult.externalUrl = published.externalUrl || '';
+            instagramResult.publishedAt = new Date();
+            instagramResult.message = 'Instagram confirmed that the scheduled post or Reel is live.';
+            campaign.activity.push(activity('instagram_published', 'Instagram confirmed the scheduled post or Reel is live.', null));
+            changed = true;
+          } catch (error) {
+            instagramResult.status = 'failed';
+            instagramResult.message = safeText(error.message || 'Instagram publishing failed at its scheduled time.', 500);
+            campaign.lastError = instagramResult.message;
+            campaign.activity.push(activity('instagram_publish_failed', instagramResult.message, null));
+            changed = true;
+            console.error('Scheduled Instagram publishing failed:', error.code || error.metaCode || 'INSTAGRAM_SCHEDULED_PUBLISH_FAILED');
+          }
         }
       }
 
@@ -122,11 +139,11 @@ async function syncDueFacebookPosts() {
       const allDirectPublished = directPlatforms.length > 0 && directPlatforms.every((platform) =>
         campaign.publishingResults.some((item) => item.platform === platform && item.status === 'published')
       );
-      const allDirectResolved = directPlatforms.length > 0 && directPlatforms.every((platform) =>
-        campaign.publishingResults.some((item) => item.platform === platform && ['published', 'failed'].includes(item.status))
-      );
       const anyDirectPublished = directPlatforms.some((platform) =>
         campaign.publishingResults.some((item) => item.platform === platform && item.status === 'published')
+      );
+      const allDirectResolved = directPlatforms.length > 0 && directPlatforms.every((platform) =>
+        campaign.publishingResults.some((item) => item.platform === platform && ['published', 'failed'].includes(item.status))
       );
       if (allDirectPublished) {
         campaign.status = 'published';
@@ -136,9 +153,7 @@ async function syncDueFacebookPosts() {
         campaign.status = 'partially_published';
         campaign.publishedAt = campaign.publishedAt || new Date();
         changed = true;
-      } else if (allDirectResolved && campaign.publishingResults.some((item) =>
-        ['facebook', 'instagram'].includes(item.platform) && item.status === 'failed'
-      )) {
+      } else if (allDirectResolved) {
         campaign.status = 'failed';
         campaign.lastError = campaign.publishingResults
           .filter((item) => ['facebook', 'instagram'].includes(item.platform) && item.status === 'failed')
