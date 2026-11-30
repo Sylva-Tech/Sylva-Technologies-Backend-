@@ -49,7 +49,7 @@ async function syncDueFacebookPosts() {
   try {
     const now = new Date();
     const due = await MarketingCampaign.find({
-      status: mongoose.trusted({ $in: ['scheduled', 'publishing'] }),
+      status: mongoose.trusted({ $in: ['scheduled', 'publishing', 'partially_published'] }),
       scheduledAt: mongoose.trusted({ $lte: now }),
     }).sort({ scheduledAt: 1 }).limit(50);
     if (!due.length) return;
@@ -59,6 +59,11 @@ async function syncDueFacebookPosts() {
 
     for (const campaign of due) {
       let changed = false;
+      // Migrate legacy campaign records without exposing a Partially published state.
+      if (campaign.status === 'partially_published') {
+        campaign.status = 'publishing';
+        changed = true;
+      }
       // Once the approved schedule time has passed, stop presenting the
       // campaign as merely scheduled. Keep it in Publishing until each
       // selected platform confirms delivery; never infer publication from time.
