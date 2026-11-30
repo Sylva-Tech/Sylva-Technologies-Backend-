@@ -51,6 +51,8 @@ const marketingCampaignSchema = new mongoose.Schema({
     index: true,
   },
   scheduledAt: { type: Date, default: null, index: true },
+  facebookScheduledAt: { type: Date, default: null, index: true },
+  instagramScheduledAt: { type: Date, default: null, index: true },
   facebookScheduled: { type: Boolean, default: false, index: true },
   timezone: { type: String, enum: ['Africa/Nairobi'], default: 'Africa/Nairobi' },
   approvedAt: { type: Date, default: null },
