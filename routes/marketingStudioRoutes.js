@@ -53,7 +53,7 @@ async function syncDueFacebookPosts() {
     if (!connection) return;
 
     const due = await MarketingCampaign.find({
-      status: 'scheduled',
+      status: { $in: ['scheduled', 'partially_published'] },
       scheduledAt: mongoose.trusted({ $lte: now }),
     }).sort({ scheduledAt: 1 }).limit(50);
 
@@ -113,8 +113,15 @@ async function syncDueFacebookPosts() {
       const allDirectResolved = directPlatforms.length > 0 && directPlatforms.every((platform) =>
         campaign.publishingResults.some((item) => item.platform === platform && ['published', 'failed'].includes(item.status))
       );
+      const anyDirectPublished = directPlatforms.some((platform) =>
+        campaign.publishingResults.some((item) => item.platform === platform && item.status === 'published')
+      );
       if (allDirectPublished) {
         campaign.status = 'published';
+        campaign.publishedAt = campaign.publishedAt || new Date();
+        changed = true;
+      } else if (anyDirectPublished) {
+        campaign.status = 'partially_published';
         campaign.publishedAt = campaign.publishedAt || new Date();
         changed = true;
       } else if (allDirectResolved && campaign.publishingResults.some((item) =>
