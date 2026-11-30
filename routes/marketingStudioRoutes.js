@@ -49,14 +49,18 @@ async function syncDueFacebookPosts() {
   try {
     const now = new Date();
     // Include both newly split schedules and legacy campaigns that only have scheduledAt.
-    const due = await MarketingCampaign.find({
+    // Filter dates in JavaScript rather than relying on nested Mongo date
+    // operators here; this keeps due detection reliable with Mongoose filter sanitization.
+    const candidates = await MarketingCampaign.find({
       status: { $in: ['scheduled', 'publishing', 'partially_published'] },
-      $or: [
-        { facebookScheduledAt: mongoose.trusted({ $lte: now }) },
-        { instagramScheduledAt: mongoose.trusted({ $lte: now }) },
-        { scheduledAt: mongoose.trusted({ $lte: now }) },
-      ],
-    }).sort({ scheduledAt: 1 }).limit(50);
+    }).sort({ scheduledAt: 1 }).limit(100);
+    const due = candidates.filter((campaign) => {
+      const facebookAt = campaign.facebookScheduledAt || campaign.scheduledAt;
+      const instagramAt = campaign.instagramScheduledAt || campaign.scheduledAt;
+      return (campaign.platforms.includes('facebook') && facebookAt && facebookAt <= now) ||
+        (campaign.platforms.includes('instagram') && instagramAt && instagramAt <= now) ||
+        (campaign.scheduledAt && campaign.scheduledAt <= now);
+    });
 
     if (!due.length) return;
     const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
