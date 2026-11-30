@@ -315,43 +315,70 @@ function calculateDiscount(price, oldPrice, suppliedDiscount) {
   return 0;
 }
 
-async function findCategory(categoryValue) {
-  const categoryName =
-    String(categoryValue || '').trim();
-
-  if (!categoryName) {
-    throw new Error(
-      'Category is required.'
-    );
-  }
-
-  const categorySlug =
-    buildSlug(categoryName);
-
-  let category =
-    await Category.findOne({
-      $or: [
-        {
-          slug: categorySlug,
-        },
-        {
-          name: new RegExp(
-            `^${categoryName}$`,
-            'i'
-          ),
-        },
-      ],
-    });
-
-  if (!category) {
-    throw new Error(
-      `Category "${categoryName}" was not found.`
-    );
-  }
-
-  return category;
+function normalizeCategoryKey(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
 }
 
+// Resolve legacy spreadsheet labels to existing catalogue categories.
+// Categories are never created implicitly during a product import.
+const CATEGORY_ALIASES = {
+  'computers and laptops': ['Laptops'],
+  'computer and laptops': ['Laptops'],
+  'computer laptops': ['Laptops'],
+  'laptop': ['Laptops'],
+  'notebooks': ['Laptops'],
+  'desktop computers': ['Desktops'],
+  'computer desktops': ['Desktops'],
+  'computer accessories': ['Accessories'],
+  'pc accessories': ['Accessories'],
+  'pc components': ['Components'],
+  'computer components': ['Components'],
+  'speakers and audio': ['Audio', 'Speakers & Audio'],
+  'speakers': ['Audio', 'Speakers & Audio'],
+  'audio equipment': ['Audio', 'Speakers & Audio'],
+  'routers and networking': ['Networking'],
+  'network equipment': ['Networking'],
+};
+
+function getCategoryLookupCandidates(value) {
+  const original = String(value || '').trim();
+  if (!original) return [];
+  const aliases = CATEGORY_ALIASES[normalizeCategoryKey(original)] || [];
+  return [...new Set([original, ...aliases])];
+}
+
+async function findCategory(categoryValue) {
+  const categoryName = String(categoryValue || '').trim();
+  if (!categoryName) throw new Error('Category is required.');
+
+  // Accept category IDs as well as names and slugs from sheet exports.
+  if (mongoose.Types.ObjectId.isValid(categoryName)) {
+    const byId = await Category.findById(categoryName);
+    if (byId) return byId;
+  }
+
+  const candidates = getCategoryLookupCandidates(categoryName);
+  for (const candidate of candidates) {
+    const category = await Category.findOne({
+      $or: [
+        { slug: buildSlug(candidate) },
+        { name: candidate },
+      ],
+    });
+    if (category) return category;
+  }
+
+  throw new Error(
+    `Category "${categoryName}" was not found. Tried matching: ${candidates.join(', ')}. Use an existing Sylva catalogue category or its category ID.`
+  );
+}
 async function findSeller(sellerValue) {
   const value =
     String(sellerValue || '').trim();
@@ -1010,4 +1037,6 @@ async function syncGoogleSheetProducts() {
 module.exports = {
   getGoogleSheetRows,
   syncGoogleSheetProducts,
+  normalizeCategoryKey,
+  getCategoryLookupCandidates,
 };
