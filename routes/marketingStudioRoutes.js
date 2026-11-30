@@ -373,7 +373,11 @@ router.patch('/campaigns/:id', async (req, res) => {
   try {
     const campaign = await MarketingCampaign.findById(req.params.id);
     if (!campaign) return res.status(404).json({ success: false, message: 'Campaign not found.' });
-    if (!['draft', 'rejected'].includes(campaign.status)) return res.status(409).json({ success: false, message: 'Only draft or rejected campaigns can be edited.' });
+    const editableStatuses = ['draft', 'rejected', 'pending_approval', 'approved'];
+    if (!editableStatuses.includes(campaign.status)) {
+      return res.status(409).json({ success: false, message: 'This campaign can no longer be edited because it is scheduled, publishing or published.' });
+    }
+    const wasApproved = campaign.status === 'approved';
 
     if (req.body?.name !== undefined) campaign.name = safeText(req.body.name, 120);
     if (req.body?.content) {
@@ -387,9 +391,25 @@ router.patch('/campaigns/:id', async (req, res) => {
         }
       }
     }
-    campaign.activity.push(activity('updated', 'Campaign draft updated.', req.user._id));
+    if (wasApproved) {
+      campaign.status = 'pending_approval';
+      campaign.reviewedAt = null;
+      campaign.reviewedBy = null;
+      campaign.scheduledAt = null;
+      campaign.instagramScheduledAt = null;
+      campaign.publishingResults = [];
+      campaign.activity.push(activity('changes_returned_for_approval', 'Approved campaign content was edited and returned for fresh approval.', req.user._id));
+    } else {
+      campaign.activity.push(activity('updated', 'Campaign content updated from the preview.', req.user._id));
+    }
     await campaign.save();
-    res.json({ success: true, campaign });
+    res.json({
+      success: true,
+      campaign,
+      message: wasApproved
+        ? 'Changes saved. The updated campaign has been returned for approval before scheduling.'
+        : 'Campaign changes saved successfully.',
+    });
   } catch (error) {
     console.error('Marketing Studio update failed:', error.message);
     res.status(500).json({ success: false, message: 'Unable to update campaign.' });
