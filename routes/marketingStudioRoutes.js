@@ -408,6 +408,7 @@ router.post('/campaigns/:id/publish/instagram', async (req, res) => {
     if (!connection) return res.status(409).json({ success: false, code: 'META_PAGE_NOT_CONNECTED', message: 'Connect the official Sylva Facebook Page through Meta first.' });
 
     const result = await publishInstagramMedia(connection, campaign);
+    await connection.save();
     campaign.publishingResults = campaign.publishingResults.filter((item) => item.platform !== 'instagram');
     campaign.publishingResults.push({
       platform: 'instagram',
@@ -426,11 +427,11 @@ router.post('/campaigns/:id/publish/instagram', async (req, res) => {
     res.json({ success: true, campaign, publishingResult: result, message: 'Campaign published to Instagram.' });
   } catch (error) {
     console.error('Instagram campaign publishing failed:', error.code || error.metaCode || 'INSTAGRAM_PUBLISH_FAILED');
-    const known = new Set(['INSTAGRAM_ACCOUNT_NOT_LINKED', 'INSTAGRAM_PERMISSION_MISSING', 'INSTAGRAM_MEDIA_REQUIRED']);
-    res.status(error.code === 'INSTAGRAM_PERMISSION_MISSING' || error.code === 'INSTAGRAM_ACCOUNT_NOT_LINKED' ? 409 : 502).json({
+    const known = new Set(['INSTAGRAM_ACCOUNT_NOT_LINKED', 'INSTAGRAM_ACCOUNT_ID_INVALID', 'INSTAGRAM_PERMISSION_MISSING', 'INSTAGRAM_MEDIA_REQUIRED', 'META_GRAPH_API_ERROR']);
+    res.status(['INSTAGRAM_PERMISSION_MISSING', 'INSTAGRAM_ACCOUNT_NOT_LINKED', 'INSTAGRAM_ACCOUNT_ID_INVALID'].includes(error.code) ? 409 : 502).json({
       success: false,
       code: error.code || 'INSTAGRAM_PUBLISH_FAILED',
-      message: known.has(error.code) ? error.message : 'Instagram could not confirm publication. Check the Instagram account before retrying.',
+      message: known.has(error.code) ? (error.metaCode ? error.message + ' (Meta error ' + error.metaCode + (error.metaSubcode ? '/' + error.metaSubcode : '') + ')' : error.message) : 'Instagram could not confirm publication. Check the Instagram account before retrying.',
     });
   }
 });
