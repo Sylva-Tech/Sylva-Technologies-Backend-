@@ -330,7 +330,7 @@ async function refreshInstagramAccount(connection) {
   }
   const account = response?.instagram_business_account;
   const id = String(account?.id || '').trim();
-  if (!/^\\d+$/.test(id)) {
+  if (!/^\d+$/.test(id)) {
     const error = new Error('Meta did not return a valid numeric Instagram Professional account ID for the Sylva Facebook Page. Confirm that the Instagram account is Professional and linked to the official Page, then reconnect Meta.');
     error.code = 'INSTAGRAM_ACCOUNT_NOT_LINKED';
     throw error;
