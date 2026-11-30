@@ -367,29 +367,12 @@ async function publishInstagramMedia(connection, campaign) {
   }
   const isVideo = asset?.kind === 'video';
   const platformContent = campaign.content?.instagram || {};
-  const baseCaption = String(platformContent.caption || '').trim() || (
-    campaign.product?.name
-      ? [
-          '💻 ' + (campaign.content?.headline || 'Discover your next tech upgrade at Sylva Technologies'),
-          '',
-          'Introducing ' + campaign.product.name + '.',
-          campaign.product.price != null ? 'Price: KSh ' + Number(campaign.product.price).toLocaleString('en-KE') : '',
-          '',
-          platformContent.callToAction || 'Shop online today at Sylva Technologies.',
-          campaign.product.productUrl || 'https://www.sylvatechnologies.co.ke',
-          'Call / WhatsApp: 0700932014',
-        ].filter(Boolean).join('\n')
-      : [
-          campaign.content?.headline || campaign.name,
-          campaign.content?.body || '',
-          platformContent.callToAction || '',
-          campaign.destination?.url || 'https://www.sylvatechnologies.co.ke',
-          'Call / WhatsApp: 0700932014',
-        ].filter(Boolean).join('\n\n')
-  );
-  const hashtagValues = Array.isArray(platformContent.hashtags) && platformContent.hashtags.length
-    ? platformContent.hashtags
-    : ['#SylvaTechnologies', '#TechKenya', '#ShopOnlineKenya'];
+  const baseCaption = String(platformContent.caption || '').trim() || [
+    campaign.content?.headline || campaign.name,
+    campaign.content?.body || '',
+    platformContent.callToAction || '',
+  ].filter(Boolean).join('\n\n');
+  const hashtagValues = Array.isArray(platformContent.hashtags) ? platformContent.hashtags : [];
   const caption = [
     baseCaption,
     hashtagValues.map((tag) => String(tag).startsWith('#') ? String(tag) : '#' + String(tag)).join(' '),
