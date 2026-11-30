@@ -2,19 +2,64 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   REQUIRED_PERMISSIONS,
+  OPTIONAL_PERMISSIONS,
   TARGET_PAGE_NAME,
+  buildAuthorizationUrl,
   encryptPageToken,
   decryptPageToken,
   chooseSylvaPage,
   verifyMetaSignedRequest,
 } = require('../services/metaFacebookService');
 
-test('Meta publishing requests only the minimum Page permissions', () => {
+test('Meta OAuth requests only the permissions used by the current Page and Instagram publishing flows', () => {
   assert.deepEqual(REQUIRED_PERMISSIONS, [
     'pages_show_list',
     'pages_read_engagement',
     'pages_manage_posts',
   ]);
+  assert.deepEqual(OPTIONAL_PERMISSIONS, [
+    'instagram_basic',
+    'instagram_content_publish',
+  ]);
+  assert.equal([...REQUIRED_PERMISSIONS, ...OPTIONAL_PERMISSIONS].includes('pages_manage_metadata'), false);
+  assert.equal([...REQUIRED_PERMISSIONS, ...OPTIONAL_PERMISSIONS].includes('instagram_manage_messages'), false);
+});
+
+test('Meta OAuth URL contains the supported minimal scopes and omits the invalid metadata scope', () => {
+  const previous = {
+    appId: process.env.META_APP_ID,
+    appSecret: process.env.META_APP_SECRET,
+    redirectUri: process.env.META_REDIRECT_URI,
+    version: process.env.META_GRAPH_API_VERSION,
+  };
+  process.env.META_APP_ID = 'test-app-id';
+  process.env.META_APP_SECRET = 'test-app-secret';
+  process.env.META_REDIRECT_URI = 'https://api.sylvatechnologies.co.ke/api/meta/facebook/callback';
+  process.env.META_GRAPH_API_VERSION = 'v27.0';
+
+  try {
+    const authorizationUrl = new URL(buildAuthorizationUrl('test-state'));
+    const scopes = authorizationUrl.searchParams.get('scope').split(',');
+    assert.deepEqual(scopes, [
+      'pages_show_list',
+      'pages_read_engagement',
+      'pages_manage_posts',
+      'instagram_basic',
+      'instagram_content_publish',
+    ]);
+    assert.equal(scopes.includes('pages_manage_metadata'), false);
+    assert.equal(scopes.includes('instagram_manage_messages'), false);
+  } finally {
+    for (const [key, value] of Object.entries({
+      META_APP_ID: previous.appId,
+      META_APP_SECRET: previous.appSecret,
+      META_REDIRECT_URI: previous.redirectUri,
+      META_GRAPH_API_VERSION: previous.version,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test('Page token encryption uses authenticated encryption and round-trips', () => {

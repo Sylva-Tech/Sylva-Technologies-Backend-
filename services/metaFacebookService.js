@@ -2,7 +2,10 @@ const crypto = require('node:crypto');
 const axios = require('axios');
 
 const REQUIRED_PERMISSIONS = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
-const OPTIONAL_PERMISSIONS = ['instagram_basic', 'instagram_content_publish', 'instagram_manage_messages', 'pages_manage_metadata'];
+// Request only permissions used by the current Instagram publishing workflow.
+// Page metadata management and Instagram messaging are not needed to discover
+// the linked Professional account or publish approved media.
+const OPTIONAL_PERMISSIONS = ['instagram_basic', 'instagram_content_publish'];
 const TARGET_PAGE_NAME = 'Sylva Technologies';
 const TARGET_PAGE_ID = '1436924676168084';
 
