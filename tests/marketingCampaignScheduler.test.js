@@ -23,9 +23,9 @@ test('due campaign filter uses the supplied timestamp', () => {
 
 
 test('trusted status $in operator survives Mongoose filter sanitization', () => {
-  const filter = { status: mongoose.trusted({ $in: ['scheduled', 'publishing'] }) };
+  const filter = { status: mongoose.trusted({ $in: ['scheduled', 'publishing', 'partially_published'] }) };
   const sanitized = mongoose.sanitizeFilter(filter);
-  assert.deepEqual(sanitized.status.$in, ['scheduled', 'publishing']);
+  assert.deepEqual(sanitized.status.$in, ['scheduled', 'publishing', 'partially_published']);
   const trustedMarker = Object.getOwnPropertySymbols(sanitized.status)
     .find((symbol) => String(symbol) === 'Symbol(mongoose#trustedSymbol)');
   assert.ok(trustedMarker, 'Mongoose trusted marker must survive filter sanitization');
