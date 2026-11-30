@@ -9,6 +9,9 @@ let running = false;
 function buildDueCampaignFilter(now = new Date()) {
   return {
     status: 'scheduled',
+    // Facebook and Instagram have their own due-time publishing/status worker.
+    // Do not move those campaigns to the manual ready_to_publish queue.
+    platforms: mongoose.trusted({ $nin: ['facebook', 'instagram'] }),
     facebookScheduled: mongoose.trusted({ $ne: true }),
     scheduledAt: mongoose.trusted({ $lte: now }),
   };
