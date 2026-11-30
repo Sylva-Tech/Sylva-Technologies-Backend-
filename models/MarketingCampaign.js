@@ -46,7 +46,7 @@ const marketingCampaignSchema = new mongoose.Schema({
   }],
   status: {
     type: String,
-    enum: ['draft', 'pending_approval', 'approved', 'scheduled', 'publishing', 'partially_published', 'ready_to_publish', 'published', 'failed', 'paused', 'cancelled', 'rejected'],
+    enum: ['draft', 'pending_approval', 'approved', 'scheduled', 'publishing', 'ready_to_publish', 'published', 'failed', 'paused', 'cancelled', 'rejected'],
     default: 'draft',
     index: true,
   },
@@ -62,7 +62,7 @@ const marketingCampaignSchema = new mongoose.Schema({
   publishedAt: { type: Date, default: null },
   publishingResults: [{
     platform: { type: String, enum: ['facebook', 'instagram', 'tiktok', 'whatsapp'] },
-    status: { type: String, enum: ['pending', 'publishing', 'published', 'failed', 'skipped'] },
+    status: { type: String, enum: ['pending', 'publishing', 'ready_to_publish', 'published', 'failed', 'skipped'] },
     externalId: { type: String, default: '' },
     externalUrl: { type: String, default: '', maxlength: 2000 },
     message: { type: String, default: '', maxlength: 500 },
