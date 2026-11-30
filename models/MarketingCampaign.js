@@ -68,6 +68,7 @@ const marketingCampaignSchema = new mongoose.Schema({
     externalUrl: { type: String, default: '', maxlength: 2000 },
     message: { type: String, default: '', maxlength: 500 },
     publishedAt: { type: Date, default: null },
+    publishingStartedAt: { type: Date, default: null },
   }],
   activity: [{
     action: { type: String, required: true, maxlength: 80 },
