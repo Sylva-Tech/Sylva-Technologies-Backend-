@@ -213,9 +213,12 @@ async function getManagedPages(userToken) {
 
   if (target) {
     try {
+      // Instagram account discovery must use the official Page access token,
+      // not the authorizing user's token. This also prevents storing a stale or
+      // unrelated Instagram ID when multiple Pages are available.
       const instagram = await graphRequest(TARGET_PAGE_ID, {
         fields: 'instagram_business_account{id,username}',
-      }, userToken);
+      }, target.access_token);
       target.instagram_business_account = instagram?.instagram_business_account || null;
     } catch (error) {
       // An optional Instagram permission/account must never prevent Facebook Page connection.
@@ -311,8 +314,36 @@ async function schedulePagePost(connection, campaign) {
 
 
 
+async function refreshInstagramAccount(connection) {
+  const token = decryptPageToken(connection);
+  let response;
+  try {
+    response = await graphRequest(String(connection.pageId), {
+      fields: 'instagram_business_account{id,username}',
+    }, token);
+  } catch (error) {
+    const failure = new Error('Meta could not verify the Instagram Professional account linked to the Sylva Facebook Page. ' + (error.message || 'Reconnect the Page and Instagram account.'));
+    failure.code = 'INSTAGRAM_ACCOUNT_ID_INVALID';
+    failure.metaCode = error.metaCode || null;
+    failure.metaSubcode = error.metaSubcode || null;
+    throw failure;
+  }
+  const account = response?.instagram_business_account;
+  const id = String(account?.id || '').trim();
+  if (!/^\\d+$/.test(id)) {
+    const error = new Error('Meta did not return a valid numeric Instagram Professional account ID for the Sylva Facebook Page. Confirm that the Instagram account is Professional and linked to the official Page, then reconnect Meta.');
+    error.code = 'INSTAGRAM_ACCOUNT_NOT_LINKED';
+    throw error;
+  }
+  connection.instagramBusinessAccountId = id;
+  connection.instagramUsername = String(account.username || connection.instagramUsername || '').trim();
+  connection.lastVerifiedAt = new Date();
+  return { id, username: connection.instagramUsername };
+}
+
 async function publishInstagramMedia(connection, campaign) {
-  const instagramId = String(connection.instagramBusinessAccountId || '').trim();
+  const account = await refreshInstagramAccount(connection);
+  const instagramId = account.id;
   if (!instagramId) {
     const error = new Error('No Instagram Professional account is linked to the Sylva Facebook Page. Connect the account and refresh permissions.');
     error.code = 'INSTAGRAM_ACCOUNT_NOT_LINKED';
@@ -445,6 +476,7 @@ module.exports = {
   chooseSylvaPage,
   schedulePagePost,
   publishInstagramMedia,
+  refreshInstagramAccount,
   getPagePostStatus,
   deleteScheduledPagePost,
 };
