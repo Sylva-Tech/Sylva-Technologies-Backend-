@@ -31,10 +31,14 @@ async function processDueMarketingCampaigns() {
       const claimed = await MarketingCampaign.findOneAndUpdate(
         { _id: item._id, ...buildDueCampaignFilter(now) },
         {
-          $set: { status: 'ready_to_publish' },
-          $push: { activity: { action: 'ready_to_publish', note: 'Schedule reached. Waiting for an enabled official platform publisher.', at: now } },
+          $set: {
+            status: 'ready_to_publish',
+            'publishingResults.$[result].status': 'ready_to_publish',
+            'publishingResults.$[result].message': 'Scheduled time reached. Complete this post in the selected platform app; Sylva direct publishing is not enabled for this channel yet.',
+          },
+          $push: { activity: { action: 'ready_to_publish', note: 'Schedule reached. The campaign is ready for administrator completion in the selected platform app.', at: now } },
         },
-        { new: true }
+        { new: true, arrayFilters: [{ 'result.platform': { $in: ['tiktok', 'whatsapp'] }, 'result.status': 'pending' }] }
       ).select('_id').lean();
 
       if (claimed) {

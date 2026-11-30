@@ -80,7 +80,7 @@ router.get('/callback', oauthLimiter, async (req, res) => {
     );
     return res.redirect(frontendResult('connected'));
   } catch (error) {
-    console.error('TikTok OAuth callback failed:', error.code || error.message);
+    console.error('TikTok OAuth callback failed:', error.code || 'TIKTOK_OAUTH_CALLBACK_FAILED');
     return res.redirect(frontendResult('connection_failed'));
   }
 });

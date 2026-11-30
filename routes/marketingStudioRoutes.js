@@ -49,7 +49,7 @@ async function syncDueFacebookPosts() {
   try {
     const now = new Date();
     const due = await MarketingCampaign.find({
-      status: { $in: ['scheduled', 'publishing', 'partially_published'] },
+      status: mongoose.trusted({ $in: ['scheduled', 'publishing', 'partially_published'] }),
       scheduledAt: mongoose.trusted({ $lte: now }),
     }).sort({ scheduledAt: 1 }).limit(50);
     if (!due.length) return;
@@ -59,6 +59,11 @@ async function syncDueFacebookPosts() {
 
     for (const campaign of due) {
       let changed = false;
+      // Migrate legacy campaign records without exposing a Partially published state.
+      if (campaign.status === 'partially_published') {
+        campaign.status = 'publishing';
+        changed = true;
+      }
       // Once the approved schedule time has passed, stop presenting the
       // campaign as merely scheduled. Keep it in Publishing until each
       // selected platform confirms delivery; never infer publication from time.
@@ -160,31 +165,39 @@ async function syncDueFacebookPosts() {
         }
       }
 
-      const directPlatforms = campaign.platforms.filter((platform) => ['facebook', 'instagram'].includes(platform));
-      const allDirectPublished = directPlatforms.length > 0 && directPlatforms.every((platform) =>
-        campaign.publishingResults.some((item) => item.platform === platform && item.status === 'published')
-      );
-      const allDirectResolved = directPlatforms.length > 0 && directPlatforms.every((platform) =>
-        campaign.publishingResults.some((item) => item.platform === platform && ['published', 'failed'].includes(item.status))
-      );
-      const anyDirectPublished = directPlatforms.some((platform) =>
-        campaign.publishingResults.some((item) => item.platform === platform && item.status === 'published')
-      );
-      if (allDirectPublished) {
+      for (const platform of campaign.platforms.filter((item) => ['tiktok', 'whatsapp'].includes(item))) {
+        const queuedResult = campaign.publishingResults.find((item) => item.platform === platform);
+        if (queuedResult?.status === 'pending') {
+          queuedResult.status = 'ready_to_publish';
+          queuedResult.message = platform === 'tiktok'
+            ? 'Scheduled time reached. TikTok is ready for administrator publishing in TikTok Studio until Sylva direct posting is approved and enabled.'
+            : 'Scheduled time reached. Complete this WhatsApp promotion manually; automated promotional sending is not enabled.';
+          changed = true;
+        }
+      }
+
+      const selectedResults = campaign.platforms.map((platform) =>
+        campaign.publishingResults.find((item) => item.platform === platform)
+      ).filter(Boolean);
+      const allPublished = campaign.platforms.length > 0 && selectedResults.length === campaign.platforms.length &&
+        selectedResults.every((item) => item.status === 'published');
+      const hasUnresolved = selectedResults.some((item) => ['pending', 'publishing'].includes(item.status));
+      const hasManualQueue = selectedResults.some((item) => item.status === 'ready_to_publish');
+      const hasFailure = selectedResults.some((item) => item.status === 'failed');
+      if (allPublished) {
         campaign.status = 'published';
         campaign.publishedAt = campaign.publishedAt || new Date();
         changed = true;
-      } else if (anyDirectPublished) {
-        campaign.status = 'partially_published';
-        campaign.publishedAt = campaign.publishedAt || new Date();
+      } else if (hasUnresolved) {
+        campaign.status = 'publishing';
         changed = true;
-      } else if (allDirectResolved && campaign.publishingResults.some((item) =>
-        ['facebook', 'instagram'].includes(item.platform) && item.status === 'failed'
-      )) {
+      } else if (hasFailure) {
         campaign.status = 'failed';
-        campaign.lastError = campaign.publishingResults
-          .filter((item) => ['facebook', 'instagram'].includes(item.platform) && item.status === 'failed')
+        campaign.lastError = selectedResults.filter((item) => item.status === 'failed')
           .map((item) => item.message).join('; ').slice(0, 500);
+        changed = true;
+      } else if (hasManualQueue) {
+        campaign.status = 'ready_to_publish';
         changed = true;
       }
       if (changed) await campaign.save();
@@ -503,8 +516,8 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
     if (!campaign) return res.status(404).json({ success: false, message: 'Campaign not found.' });
     if (campaign.status !== 'approved') return res.status(409).json({ success: false, message: 'Approve the campaign before scheduling it.' });
     if (!campaign.reviewedAt || !campaign.reviewedBy) return res.status(409).json({ success: false, code: 'AD_REVIEW_REQUIRED', message: 'Preview the approved advert and confirm your review before scheduling.' });
-    if (!campaign.platforms.some((platform) => ['facebook', 'instagram'].includes(platform))) {
-      return res.status(409).json({ success: false, code: 'CHANNEL_SCHEDULING_UNAVAILABLE', message: 'Select Facebook or Instagram to schedule this campaign.' });
+    if (!campaign.platforms.length) {
+      return res.status(409).json({ success: false, code: 'CHANNEL_SCHEDULING_UNAVAILABLE', message: 'Select at least one social platform to schedule this campaign.' });
     }
     const scheduledAt = new Date(req.body?.scheduledAt);
     const now = new Date();
@@ -580,18 +593,20 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
         externalUrl: '',
         message: 'Scheduled natively by Meta for the official Sylva Technologies Page.',
       });
-      for (const platform of campaign.platforms.filter((item) => !['facebook', 'instagram'].includes(item))) {
-        const existingResult = campaign.publishingResults.find((item) => item.platform === platform);
-        if (existingResult?.status === 'published') continue;
-        campaign.publishingResults = campaign.publishingResults.filter((item) => item.platform !== platform);
-        campaign.publishingResults.push({
-          platform,
-          status: 'skipped',
-          message: platform === 'instagram'
-            ? 'Instagram publishing is available separately after approval and account permission checks.'
-            : 'This platform is not connected for direct publishing yet.',
-        });
-      }
+
+    }
+
+    for (const platform of campaign.platforms.filter((item) => ['tiktok', 'whatsapp'].includes(item))) {
+      campaign.publishingResults = campaign.publishingResults.filter((item) => item.platform !== platform);
+      campaign.publishingResults.push({
+        platform,
+        status: 'pending',
+        externalId: '',
+        externalUrl: '',
+        message: platform === 'tiktok'
+          ? 'Approved and queued in Sylva for the selected date and time. Direct TikTok publishing is not enabled yet; an administrator will complete publication in TikTok Studio when due.'
+          : 'Approved and queued for the selected date and time. WhatsApp promotional automation is not enabled; administrator action and customer consent are required.',
+      });
     }
 
     if (campaign.platforms.includes('instagram')) {
@@ -612,7 +627,9 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
       'Approved campaign scheduled for ' + scheduledAt.toISOString() + ' (Africa/Nairobi).' +
         (campaign.platforms.includes('instagram') ? ' Instagram scheduled for ' + instagramScheduledAt.toISOString() + '.' : '') +
         (campaign.platforms.includes('facebook') ? ' Facebook is scheduled natively by Meta.' : '') +
-        (campaign.platforms.includes('instagram') ? ' Instagram is queued for automatic publication by Sylva two minutes after Facebook.' : ''),
+        (campaign.platforms.includes('instagram') ? ' Instagram is queued for automatic publication by Sylva two minutes after Facebook.' : '') +
+        (campaign.platforms.includes('tiktok') ? ' TikTok is queued for the same selected date and time; an administrator must complete publication in TikTok Studio until direct posting is approved and enabled.' : '') +
+        (campaign.platforms.includes('whatsapp') ? ' WhatsApp is queued for administrator follow-up; promotional automation remains disabled.' : ''),
       req.user._id
     ));
     try {
