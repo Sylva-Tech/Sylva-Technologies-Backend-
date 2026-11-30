@@ -109,7 +109,14 @@ async function syncDueFacebookPosts() {
               changed = true;
             }
           } catch (error) {
-            facebookResult.message = 'Facebook status check is temporarily unavailable. Sylva will retry automatically.';
+            if (facebookDueAt && now.getTime() - facebookDueAt.getTime() >= 15 * 60 * 1000) {
+              facebookResult.status = 'failed';
+              facebookResult.message = 'Sylva could not verify publication with Meta within 15 minutes of the scheduled time. Reconnect Facebook and check Meta Business Suite before creating a replacement post.';
+              campaign.lastError = facebookResult.message;
+              campaign.activity.push(activity('facebook_status_check_failed', facebookResult.message, null));
+            } else {
+              facebookResult.message = 'Facebook status check is temporarily unavailable. Sylva will retry automatically.';
+            }
             changed = true;
             console.warn('Facebook scheduled post status check failed:', error.code || error.metaCode || 'META_STATUS_CHECK_FAILED');
           }
