@@ -479,13 +479,28 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
     if (!campaign.platforms.some((platform) => ['facebook', 'instagram'].includes(platform))) {
       return res.status(409).json({ success: false, code: 'CHANNEL_SCHEDULING_UNAVAILABLE', message: 'Select Facebook or Instagram to schedule this campaign.' });
     }
-    const scheduledAt = new Date(req.body?.scheduledAt);
-    if (!req.body?.scheduledAt || Number.isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) {
-      return res.status(400).json({ success: false, message: 'Choose a valid future publishing date and time.' });
+    const now = new Date();
+    const facebookAt = campaign.platforms.includes('facebook')
+      ? new Date(req.body?.facebookScheduledAt || req.body?.scheduledAt)
+      : null;
+    const instagramAt = campaign.platforms.includes('instagram')
+      ? new Date(req.body?.instagramScheduledAt || req.body?.scheduledAt)
+      : null;
+    const validSchedule = (value) => value && !Number.isNaN(value.getTime()) &&
+      value.getTime() >= now.getTime() + 10 * 60 * 1000 &&
+      value.getTime() <= now.getTime() + 75 * 24 * 60 * 60 * 1000;
+    if ((facebookAt && !validSchedule(facebookAt)) || (instagramAt && !validSchedule(instagramAt))) {
+      return res.status(400).json({ success: false, code: 'SCHEDULE_OUT_OF_RANGE', message: 'Each selected platform must be scheduled at least 10 minutes and no more than 75 days from the current Kenya time.' });
     }
-    // Facebook and Instagram share one campaign timestamp, but retain
-    // their own platform-specific captions, hashtags and calls to action.
+    if (facebookAt && instagramAt && instagramAt.getTime() < facebookAt.getTime() + 2 * 60 * 1000) {
+      return res.status(400).json({ success: false, code: 'PLATFORM_INTERVAL_TOO_SHORT', message: 'Instagram must be scheduled at least 2 minutes after Facebook. The schedule times are independent.' });
+    }
+    // Meta receives the Facebook timestamp; Sylva's worker receives the
+    // independent Instagram timestamp. Keep scheduledAt for legacy records.
+    const scheduledAt = facebookAt || instagramAt;
     campaign.scheduledAt = scheduledAt;
+    campaign.facebookScheduledAt = facebookAt;
+    campaign.instagramScheduledAt = instagramAt;
     campaign.timezone = 'Africa/Nairobi';
     let scheduledFacebookPostId = '';
     const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
@@ -557,7 +572,7 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
         status: 'pending',
         externalId: '',
         externalUrl: '',
-        message: 'Approved and queued by Sylva. The Instagram post or Reel will publish at the same scheduled time as Facebook.',
+        message: 'Approved and queued by Sylva. The Instagram post or Reel will publish at its independently selected schedule time.',
       });
     }
 
@@ -567,7 +582,7 @@ router.post('/campaigns/:id/schedule', async (req, res) => {
       'scheduled',
       'Approved campaign scheduled for ' + scheduledAt.toISOString() + ' (Africa/Nairobi).' +
         (campaign.platforms.includes('facebook') ? ' Facebook is scheduled natively by Meta.' : '') +
-        (campaign.platforms.includes('instagram') ? ' Instagram is queued for automatic publication by Sylva at the same time.' : ''),
+        (campaign.platforms.includes('instagram') ? ' Instagram is queued for automatic publication by Sylva at ' + (instagramAt ? instagramAt.toISOString() : '') + '.' : ''),
       req.user._id
     ));
     try {
