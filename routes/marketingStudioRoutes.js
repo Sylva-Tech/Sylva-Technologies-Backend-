@@ -48,17 +48,29 @@ async function syncDueFacebookPosts() {
   scheduledPublishSyncRunning = true;
   try {
     const now = new Date();
-    const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
-      .select('+pageTokenCiphertext +pageTokenIv +pageTokenAuthTag');
-    if (!connection) return;
-
     const due = await MarketingCampaign.find({
-      status: { $in: ['scheduled', 'partially_published'] },
+      status: { $in: ['scheduled', 'publishing', 'partially_published'] },
       scheduledAt: mongoose.trusted({ $lte: now }),
     }).sort({ scheduledAt: 1 }).limit(50);
+    if (!due.length) return;
+
+    const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
+      .select('+pageTokenCiphertext +pageTokenIv +pageTokenAuthTag');
 
     for (const campaign of due) {
       let changed = false;
+      // Once the approved schedule time has passed, stop presenting the
+      // campaign as merely scheduled. Keep it in Publishing until each
+      // selected platform confirms delivery; never infer publication from time.
+      if (campaign.status === 'scheduled') {
+        campaign.status = 'publishing';
+        campaign.activity.push(activity('publishing_started', 'Scheduled time reached. Waiting for the selected platforms to confirm that the posts are live.', null));
+        changed = true;
+      }
+      if (!connection) {
+        if (changed) await campaign.save();
+        continue;
+      }
       const facebookResult = campaign.publishingResults.find((item) =>
         item.platform === 'facebook' && item.status === 'pending' && item.externalId
       );
