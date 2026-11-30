@@ -191,13 +191,13 @@ async function syncDueFacebookPosts() {
       } else if (hasUnresolved) {
         campaign.status = 'publishing';
         changed = true;
-      } else if (hasManualQueue) {
-        campaign.status = 'ready_to_publish';
-        changed = true;
       } else if (hasFailure) {
         campaign.status = 'failed';
         campaign.lastError = selectedResults.filter((item) => item.status === 'failed')
           .map((item) => item.message).join('; ').slice(0, 500);
+        changed = true;
+      } else if (hasManualQueue) {
+        campaign.status = 'ready_to_publish';
         changed = true;
       }
       if (changed) await campaign.save();
