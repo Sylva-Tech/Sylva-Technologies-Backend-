@@ -20,7 +20,7 @@ function getMetaConfig() {
     error.code = 'META_CONFIGURATION_MISSING';
     throw error;
   }
-  if (!/^v\\d+\\.\\d+$/.test(version)) {
+  if (!/^v\d+\.\d+$/.test(version)) {
     const error = new Error('The configured Meta Graph API version is invalid.');
     error.code = 'META_CONFIGURATION_INVALID';
     throw error;
@@ -31,7 +31,7 @@ function getMetaConfig() {
 function getEncryptionKey() {
   const raw = String(process.env.META_TOKEN_ENCRYPTION_KEY || '').trim();
   let key;
-  if (/^[a-f\\d]{64}$/i.test(raw)) key = Buffer.from(raw, 'hex');
+  if (/^[a-f\d]{64}$/i.test(raw)) key = Buffer.from(raw, 'hex');
   else {
     try { key = Buffer.from(raw, 'base64'); } catch { key = null; }
   }
@@ -91,7 +91,7 @@ function buildAuthorizationUrl(state) {
 
 async function graphRequest(path, params, accessToken, method = 'GET') {
   const config = getMetaConfig();
-  const url = `https://graph.facebook.com/${config.version}/${String(path).replace(/^\\/+/, '')}`;
+  const url = `https://graph.facebook.com/${config.version}/${String(path).replace(/^\/+/, '')}`;
   const values = Object.fromEntries(Object.entries({ ...(params || {}), access_token: accessToken }).filter(([, value]) => value !== undefined && value !== null));
   try {
     const response = await axios({
@@ -270,7 +270,7 @@ async function schedulePagePost(connection, campaign) {
     platformContent.callToAction || '',
     (asset || campaign.product?.image) && campaign.product?.productUrl ? campaign.product.productUrl : (campaign.destination?.url || ''),
   ].filter(Boolean);
-  const message = captionParts.join('\\n\\n').slice(0, 5000);
+  const message = captionParts.join('\n\n').slice(0, 5000);
   let path = `${connection.pageId}/feed`;
   const params = {
     message,
@@ -289,6 +289,9 @@ async function schedulePagePost(connection, campaign) {
     params.url = asset.url;
     params.caption = message;
   } else if (campaign.product?.image) {
+    // Catalogue product images are the default creative when no custom asset
+    // has been uploaded. Publish through /photos so the Page post contains
+    // the actual product photo rather than only a link preview.
     path = `${connection.pageId}/photos`;
     params.url = campaign.product.image;
     params.caption = message;
@@ -305,6 +308,8 @@ async function schedulePagePost(connection, campaign) {
   }
   return { externalId: String(externalId), mediaId: response?.id ? String(response.id) : '', scheduledAt };
 }
+
+
 
 async function publishInstagramMedia(connection, campaign) {
   const instagramId = String(connection.instagramBusinessAccountId || '').trim();
@@ -324,7 +329,7 @@ async function publishInstagramMedia(connection, campaign) {
     ? campaign.assets.find((item) => item.status === 'approved' && ['image', 'poster', 'video'].includes(item.kind) && item.url)
     : null;
   const mediaUrl = String(asset?.url || campaign.product?.image || '').trim();
-  if (!mediaUrl || !/^https:\\/\\//i.test(mediaUrl)) {
+  if (!mediaUrl || !/^https:\/\//i.test(mediaUrl)) {
     const error = new Error('Instagram publishing requires an approved public HTTPS image or video. Upload and approve a campaign asset first.');
     error.code = 'INSTAGRAM_MEDIA_REQUIRED';
     throw error;
@@ -336,7 +341,7 @@ async function publishInstagramMedia(connection, campaign) {
     ...(Array.isArray(platformContent.hashtags) ? platformContent.hashtags : []),
     platformContent.callToAction || '',
     campaign.product?.productUrl || campaign.destination?.url || '',
-  ].filter(Boolean).join('\\n\\n').slice(0, 2200);
+  ].filter(Boolean).join('\n\n').slice(0, 2200);
   const token = decryptPageToken(connection);
   const containerParams = isVideo
     ? { media_type: 'REELS', video_url: mediaUrl, caption, share_to_feed: true }
