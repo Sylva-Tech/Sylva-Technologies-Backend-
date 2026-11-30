@@ -46,7 +46,7 @@ const marketingCampaignSchema = new mongoose.Schema({
   }],
   status: {
     type: String,
-    enum: ['draft', 'pending_approval', 'approved', 'scheduled', 'publishing', 'ready_to_publish', 'published', 'failed', 'paused', 'cancelled', 'rejected'],
+    enum: ['draft', 'pending_approval', 'approved', 'scheduled', 'publishing', 'partially_published', 'ready_to_publish', 'published', 'failed', 'paused', 'cancelled', 'rejected'],
     default: 'draft',
     index: true,
   },
