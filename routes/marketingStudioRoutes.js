@@ -98,8 +98,14 @@ async function syncDueFacebookPosts() {
               facebookResult.message = 'Published on the official Sylva Technologies Facebook Page.';
               campaign.activity.push(activity('facebook_published', 'Facebook confirmed that the scheduled Page post is live.', null));
               changed = true;
+            } else if (facebookDueAt && now.getTime() - facebookDueAt.getTime() >= 15 * 60 * 1000) {
+              facebookResult.status = 'failed';
+              facebookResult.message = 'Meta did not confirm publication within 15 minutes of the scheduled time. Check the post in Meta Business Suite before retrying.';
+              campaign.lastError = facebookResult.message;
+              campaign.activity.push(activity('facebook_publish_not_confirmed', facebookResult.message, null));
+              changed = true;
             } else {
-              facebookResult.message = 'Facebook has not yet confirmed that the scheduled Page post is live. Sylva will check again.';
+              facebookResult.message = 'Meta has not confirmed that this scheduled Page post is live yet. Sylva will check again.';
               changed = true;
             }
           } catch (error) {
@@ -112,16 +118,30 @@ async function syncDueFacebookPosts() {
 
       if (instagramDue) {
         const instagramResult = campaign.publishingResults.find((item) =>
-          item.platform === 'instagram' && item.status === 'pending'
+          item.platform === 'instagram' && ['pending', 'publishing'].includes(item.status)
         );
-        if (instagramResult) {
-          // Save the claim before the external request so concurrent pollers cannot double-publish.
+        if (instagramResult?.status === 'publishing') {
+          const claimAge = instagramResult.publishingStartedAt
+            ? now.getTime() - instagramResult.publishingStartedAt.getTime()
+            : now.getTime() - new Date(campaign.updatedAt || campaign.createdAt || now).getTime();
+          if (claimAge >= 15 * 60 * 1000) {
+            instagramResult.status = 'pending';
+            instagramResult.publishingStartedAt = null;
+            instagramResult.message = 'A previous publishing attempt did not finish. Sylva has safely reopened the attempt for retry.';
+            changed = true;
+          }
+        }
+        if (instagramResult?.status === 'pending') {
+          // Persist a timestamped claim before the external request so a crashed
+          // process can recover the attempt after the lease expires.
           instagramResult.status = 'publishing';
+          instagramResult.publishingStartedAt = now;
           instagramResult.message = 'Publishing to Instagram at its independently scheduled time.';
           await campaign.save();
           try {
             const published = await publishInstagramMedia(connection, campaign);
             instagramResult.status = 'published';
+            instagramResult.publishingStartedAt = null;
             instagramResult.externalId = published.externalId;
             instagramResult.externalUrl = published.externalUrl || '';
             instagramResult.publishedAt = new Date();
@@ -130,6 +150,7 @@ async function syncDueFacebookPosts() {
             changed = true;
           } catch (error) {
             instagramResult.status = 'failed';
+            instagramResult.publishingStartedAt = null;
             instagramResult.message = safeText(error.message || 'Instagram publishing failed at its scheduled time.', 500);
             campaign.lastError = instagramResult.message;
             campaign.activity.push(activity('instagram_publish_failed', instagramResult.message, null));
