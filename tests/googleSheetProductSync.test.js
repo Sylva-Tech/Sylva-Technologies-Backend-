@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
-const { getGoogleSheetRows } = require('../services/googleSheetProductSync');
+const { getGoogleSheetRows, normalizeCategoryKey, getCategoryLookupCandidates } = require('../services/googleSheetProductSync');
 
 test('Google Sheets sync authenticates with service-account JWT and reads the configured sheet without googleapis', async (t) => {
   const previous = {
@@ -58,4 +58,24 @@ test('Google Sheets sync authenticates with service-account JWT and reads the co
   assert.equal(rows[0].code, 'SYLT-001');
   assert.equal(rows[0].name, 'Business Laptop');
   assert.equal(rows[0].brand, 'HP');
+});
+
+
+test('Google Sheets category labels normalize legacy names to existing Sylva categories', () => {
+  assert.deepEqual(getCategoryLookupCandidates('Computers & Laptops'), [
+    'Computers & Laptops',
+    'Laptops',
+  ]);
+  assert.deepEqual(getCategoryLookupCandidates(' SPEAKERS & AUDIO '), [
+    'SPEAKERS & AUDIO',
+    'Audio',
+    'Speakers & Audio',
+  ]);
+  assert.deepEqual(getCategoryLookupCandidates('Desktop Computers'), [
+    'Desktop Computers',
+    'Desktops',
+  ]);
+  assert.deepEqual(getCategoryLookupCandidates('Networking'), ['Networking']);
+  assert.equal(normalizeCategoryKey('  Computers & Laptops  '), 'computers and laptops');
+  assert.deepEqual(getCategoryLookupCandidates(''), []);
 });
