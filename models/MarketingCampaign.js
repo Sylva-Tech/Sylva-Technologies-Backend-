@@ -59,7 +59,7 @@ const marketingCampaignSchema = new mongoose.Schema({
   publishedAt: { type: Date, default: null },
   publishingResults: [{
     platform: { type: String, enum: ['facebook', 'instagram', 'tiktok', 'whatsapp'] },
-    status: { type: String, enum: ['pending', 'published', 'failed', 'skipped'] },
+    status: { type: String, enum: ['pending', 'publishing', 'published', 'failed', 'skipped'] },
     externalId: { type: String, default: '' },
     externalUrl: { type: String, default: '', maxlength: 2000 },
     message: { type: String, default: '', maxlength: 500 },
