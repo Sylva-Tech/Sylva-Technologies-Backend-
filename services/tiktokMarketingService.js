@@ -33,7 +33,7 @@ function buildAuthorizationUrl(state) {
   const config = getConfig();
   const url = new URL('https://www.tiktok.com/v2/auth/authorize/');
   url.searchParams.set('client_key', config.clientKey);
-  url.searchParams.set('scope', 'user.info.basic,video.publish');
+  url.searchParams.set('scope', 'user.info.basic,video.publish,video.upload');
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('redirect_uri', config.redirectUri);
   url.searchParams.set('state', state);
@@ -88,19 +88,54 @@ async function exchangeCode(code) {
     grant_type: 'authorization_code',
     redirect_uri: config.redirectUri,
   });
-  const response = await axios.post('https://open.tiktokapis.com/v2/oauth/token/', body.toString(), {
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    timeout: 20000,
-    maxRedirects: 0,
-  });
-  const data = response.data?.data;
-  if (response.data?.error?.code && response.data.error.code !== 'ok') {
-    const error = new Error(response.data.error.message || 'TikTok rejected the authorization code.');
+  let response;
+  try {
+    response = await axios.post('https://open.tiktokapis.com/v2/oauth/token/', body.toString(), {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      timeout: 20000,
+      maxRedirects: 0,
+    });
+  } catch (requestError) {
+    const payload = requestError.response?.data || {};
+    const apiError = payload.error || {};
+    console.warn('TikTok token endpoint rejected the OAuth exchange:', {
+      httpStatus: requestError.response?.status || null,
+      apiErrorCode: String(apiError.code || payload.code || requestError.code || 'UNKNOWN').slice(0, 100),
+      apiErrorMessage: String(apiError.message || payload.message || 'No provider message returned').slice(0, 240),
+      responseKeys: Object.keys(payload).slice(0, 20),
+      dataKeys: Object.keys(payload.data || {}).slice(0, 20),
+    });
+    const error = new Error('TikTok rejected the authorization-code exchange. Check that the Sandbox/Production credentials, redirect URI and app environment match.');
+    error.code = 'TIKTOK_TOKEN_EXCHANGE_FAILED';
+    throw error;
+  }
+  const payload = response.data || {};
+  const apiError = payload.error || {};
+  const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  if (apiError.code && apiError.code !== 'ok') {
+    console.warn('TikTok OAuth returned a provider error:', {
+      httpStatus: response.status,
+      apiErrorCode: String(apiError.code).slice(0, 100),
+      apiErrorMessage: String(apiError.message || '').slice(0, 240),
+      responseKeys: Object.keys(payload).slice(0, 20),
+      dataKeys: Object.keys(payload.data || {}).slice(0, 20),
+    });
+    const error = new Error(apiError.message || 'TikTok rejected the authorization code.');
     error.code = 'TIKTOK_TOKEN_EXCHANGE_FAILED';
     throw error;
   }
   if (!data?.access_token || !data?.refresh_token || !data?.open_id) {
-    const error = new Error('TikTok did not return the required user tokens and account ID.');
+    console.warn('TikTok OAuth response is missing required token fields:', {
+      httpStatus: response.status,
+      responseKeys: Object.keys(payload).slice(0, 20),
+      dataKeys: Object.keys(data || {}).slice(0, 20),
+      hasAccessToken: Boolean(data?.access_token),
+      hasRefreshToken: Boolean(data?.refresh_token),
+      hasOpenId: Boolean(data?.open_id),
+      providerErrorCode: String(apiError.code || 'none').slice(0, 100),
+      providerErrorMessage: String(apiError.message || '').slice(0, 240),
+    });
+    const error = new Error('TikTok returned an incomplete token response. Check the Render logs for safe response-field diagnostics, then verify the app environment and requested scopes.');
     error.code = 'TIKTOK_TOKEN_RESPONSE_INVALID';
     throw error;
   }
