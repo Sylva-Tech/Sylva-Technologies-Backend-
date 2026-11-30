@@ -639,20 +639,37 @@ router.delete('/campaigns/:id', async (req, res) => {
       item.platform === 'facebook' && item.externalId && ['pending', 'published'].includes(item.status)
     );
     const nonFacebookLiveResult = campaign.publishingResults.find((item) =>
-      item.platform !== 'facebook' && ['pending', 'published'].includes(item.status)
+      item.platform !== 'facebook' && ['publishing', 'published'].includes(item.status)
     );
-    if (campaign.status === 'published' && !externalFacebookPost) {
+    const pendingNonFacebookResult = campaign.publishingResults.some((item) =>
+      item.platform !== 'facebook' && item.status === 'pending'
+    );
+    if (campaign.status === 'published' && !externalFacebookPost && !nonFacebookLiveResult && !pendingNonFacebookResult) {
       return res.status(409).json({
         success: false,
-        message: 'This campaign is marked as published but has no removable Facebook Page post ID. The record was kept so live posts on other platforms are not accidentally orphaned.',
+        message: 'This campaign is marked as published but has no removable Facebook Page post ID. The record was kept for safety.',
       });
     }
-    if (nonFacebookLiveResult) {
+    if (nonFacebookLiveResult?.status === 'publishing') {
       return res.status(409).json({
         success: false,
-        message: 'A non-Facebook platform still has a live or pending result. Remove it from that platform before deleting this campaign.',
+        code: 'PLATFORM_PUBLISH_IN_PROGRESS',
+        message: 'Instagram publication is still in progress. Wait for the result to settle before deleting this campaign.',
       });
     }
+    if (nonFacebookLiveResult?.status === 'published' && req.query?.confirmInstagramRemoved !== 'true') {
+      return res.status(409).json({
+        success: false,
+        code: 'INSTAGRAM_POST_REMOVE_MANUALLY',
+        platform: nonFacebookLiveResult.platform,
+        externalUrl: nonFacebookLiveResult.externalUrl || '',
+        message: nonFacebookLiveResult.platform === 'instagram'
+          ? 'This Instagram post is already live. Open the Instagram post, delete it in Instagram, then retry campaign deletion and confirm removal. Meta does not provide this workflow with a supported Instagram media-delete API.'
+          : 'This campaign has a live post on another platform. Remove that post from the platform first, then retry deletion.',
+      });
+    }
+    // A pending Instagram result exists only in Sylva's queue. Deleting this
+    // campaign cancels the queued work before it can be published.
 
     if (externalFacebookPost) {
       const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
@@ -676,7 +693,9 @@ router.delete('/campaigns/:id', async (req, res) => {
       success: true,
       message: externalFacebookPost
         ? 'Facebook Page post removed and campaign deleted.'
-        : 'Campaign deleted.',
+        : nonFacebookLiveResult?.status === 'published'
+          ? 'Campaign deleted after the administrator confirmed the Instagram post was removed.'
+          : 'Campaign deleted. Any pending Instagram publication was cancelled from Sylva’s queue.',
     });
   } catch (error) {
     console.error('Marketing Studio campaign deletion failed:', error.message);
