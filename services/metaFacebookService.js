@@ -336,12 +336,38 @@ async function publishInstagramMedia(connection, campaign) {
   }
   const isVideo = asset?.kind === 'video';
   const platformContent = campaign.content?.instagram || {};
+  const baseCaption = String(platformContent.caption || '').trim() || (
+    campaign.product?.name
+      ? [
+          '💻 ' + (campaign.content?.headline || 'Discover your next tech upgrade at Sylva Technologies'),
+          '',
+          'Introducing ' + campaign.product.name + '.',
+          campaign.product.price != null ? 'Price: KSh ' + Number(campaign.product.price).toLocaleString('en-KE') : '',
+          '',
+          platformContent.callToAction || 'Shop online today at Sylva Technologies.',
+          campaign.product.productUrl || 'https://www.sylvatechnologies.co.ke',
+          'Call / WhatsApp: 0700932014',
+        ].filter(Boolean).join('\n')
+      : [
+          campaign.content?.headline || campaign.name,
+          campaign.content?.body || '',
+          platformContent.callToAction || '',
+          campaign.destination?.url || 'https://www.sylvatechnologies.co.ke',
+          'Call / WhatsApp: 0700932014',
+        ].filter(Boolean).join('\n\n')
+  );
+  const hashtagValues = Array.isArray(platformContent.hashtags) && platformContent.hashtags.length
+    ? platformContent.hashtags
+    : ['#SylvaTechnologies', '#TechKenya', '#ShopOnlineKenya'];
   const caption = [
-    platformContent.caption || campaign.content?.body || campaign.content?.headline || campaign.name,
-    ...(Array.isArray(platformContent.hashtags) ? platformContent.hashtags : []),
-    platformContent.callToAction || '',
-    campaign.product?.productUrl || campaign.destination?.url || '',
+    baseCaption,
+    hashtagValues.map((tag) => String(tag).startsWith('#') ? String(tag) : '#' + String(tag)).join(' '),
   ].filter(Boolean).join('\n\n').slice(0, 2200);
+  if (!caption.trim()) {
+    const error = new Error('Add a caption before publishing this Instagram post.');
+    error.code = 'INSTAGRAM_CAPTION_REQUIRED';
+    throw error;
+  }
   const token = decryptPageToken(connection);
   const containerParams = isVideo
     ? { media_type: 'REELS', video_url: mediaUrl, caption, share_to_feed: true }
