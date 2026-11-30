@@ -318,17 +318,16 @@ function calculateDiscount(price, oldPrice, suppliedDiscount) {
 function normalizeCategoryKey(value) {
   return String(value || '')
     .normalize('NFKD')
-    .replace(/[\\u0300-\\u036f]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
-    .replace(/\\s+/g, ' ');
+    .replace(/\s+/g, ' ');
 }
 
-// Google Sheets templates have historically used broader display labels than
-// the canonical catalogue categories. Resolve those labels to existing
-// categories; never create categories implicitly during a product import.
+// Resolve legacy spreadsheet labels to existing catalogue categories.
+// Categories are never created implicitly during a product import.
 const CATEGORY_ALIASES = {
   'computers and laptops': ['Laptops'],
   'computer and laptops': ['Laptops'],
@@ -351,20 +350,15 @@ const CATEGORY_ALIASES = {
 function getCategoryLookupCandidates(value) {
   const original = String(value || '').trim();
   if (!original) return [];
-
   const aliases = CATEGORY_ALIASES[normalizeCategoryKey(original)] || [];
   return [...new Set([original, ...aliases])];
 }
 
 async function findCategory(categoryValue) {
   const categoryName = String(categoryValue || '').trim();
+  if (!categoryName) throw new Error('Category is required.');
 
-  if (!categoryName) {
-    throw new Error('Category is required.');
-  }
-
-  // Accept a category ObjectId as well as the human-readable name/slug used
-  // by the spreadsheet. This supports sheets populated from admin exports.
+  // Accept category IDs as well as names and slugs from sheet exports.
   if (mongoose.Types.ObjectId.isValid(categoryName)) {
     const byId = await Category.findById(categoryName);
     if (byId) return byId;
@@ -372,47 +366,19 @@ async function findCategory(categoryValue) {
 
   const candidates = getCategoryLookupCandidates(categoryName);
   for (const candidate of candidates) {
-    const escapedName = candidate.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\async function findCategory(categoryValue) {
-  const categoryName =
-    String(categoryValue || '').trim();
-
-  if (!categoryName) {
-    throw new Error(
-      'Category is required.'
-    );
-  }
-
-  const categorySlug =
-    buildSlug(categoryName);
-
-  let category =
-    await Category.findOne({
-      $or: [
-        {
-          slug: categorySlug,
-        },
-        {
-          name: new RegExp(
-            `^${categoryName}$`,
-            'i'
-          ),
-        },
-      ],
-    });
-
-  if (!category) {
-    throw new Error(
-      `Category "${categoryName}" was not found.`
-    );
-  }
-
-  return category;
-}');
     const category = await Category.findOne({
       $or: [
         { slug: buildSlug(candidate) },
-        { name: new RegExp('^' + escapedName + '
+        { name: candidate },
+      ],
+    });
+    if (category) return category;
+  }
 
+  throw new Error(
+    `Category "${categoryName}" was not found. Tried matching: ${candidates.join(', ')}. Use an existing Sylva catalogue category or its category ID.`
+  );
+}
 async function findSeller(sellerValue) {
   const value =
     String(sellerValue || '').trim();
