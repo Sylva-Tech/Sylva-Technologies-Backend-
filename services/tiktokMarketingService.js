@@ -201,6 +201,81 @@ async function refreshTokens(connection) {
   return data;
 }
 
+
+async function tiktokApiPost(path, accessToken, body) {
+  const response = await axios.post('https://open.tiktokapis.com' + path, body || {}, {
+    headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json; charset=UTF-8' },
+    timeout: 30000,
+    maxRedirects: 0,
+  });
+  const payload = response.data || {};
+  if (payload.error?.code && payload.error.code !== 'ok') {
+    const error = new Error(String(payload.error.message || 'TikTok rejected the request.').slice(0, 300));
+    error.code = 'TIKTOK_API_REJECTED';
+    error.providerCode = String(payload.error.code).slice(0, 100);
+    throw error;
+  }
+  return payload.data || {};
+}
+
+async function queryCreatorInfo(accessToken) {
+  return tiktokApiPost('/v2/post/publish/creator_info/query/', accessToken, {});
+}
+
+async function initializeVideoPost(accessToken, { mode, title, privacyLevel, videoSize, disableComment, disableDuet, disableStitch }) {
+  const inbox = mode === 'inbox';
+  const sourceInfo = {
+    source: 'FILE_UPLOAD',
+    video_size: videoSize,
+    chunk_size: videoSize,
+    total_chunk_count: 1,
+  };
+  const body = inbox ? { source_info: sourceInfo } : {
+    post_info: {
+      title: String(title || '').slice(0, 2200),
+      privacy_level: privacyLevel,
+      disable_comment: Boolean(disableComment),
+      disable_duet: Boolean(disableDuet),
+      disable_stitch: Boolean(disableStitch),
+    },
+    source_info: sourceInfo,
+  };
+  return tiktokApiPost(
+    inbox ? '/v2/post/publish/inbox/video/init/' : '/v2/post/publish/video/init/',
+    accessToken,
+    body
+  );
+}
+
+async function uploadVideoBytes(uploadUrl, buffer, contentType) {
+  let parsed;
+  try { parsed = new URL(uploadUrl); } catch {
+    const error = new Error('TikTok returned an invalid upload address.');
+    error.code = 'TIKTOK_UPLOAD_URL_INVALID';
+    throw error;
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'open-upload.tiktokapis.com') {
+    const error = new Error('TikTok returned an unexpected upload host. The media was not sent.');
+    error.code = 'TIKTOK_UPLOAD_URL_INVALID';
+    throw error;
+  }
+  await axios.put(uploadUrl, buffer, {
+    headers: {
+      'Content-Type': contentType,
+      'Content-Length': String(buffer.length),
+      'Content-Range': 'bytes 0-' + (buffer.length - 1) + '/' + buffer.length,
+    },
+    timeout: 120000,
+    maxRedirects: 0,
+    maxBodyLength: 25 * 1024 * 1024,
+    maxContentLength: 1024 * 1024,
+  });
+}
+
+async function fetchPublishStatus(accessToken, publishId) {
+  return tiktokApiPost('/v2/post/publish/status/fetch/', accessToken, { publish_id: publishId });
+}
+
 module.exports = {
   getConfig,
   stateSecret,
@@ -211,4 +286,8 @@ module.exports = {
   exchangeCode,
   getUserProfile,
   refreshTokens,
+  queryCreatorInfo,
+  initializeVideoPost,
+  uploadVideoBytes,
+  fetchPublishStatus,
 };
