@@ -113,7 +113,15 @@ async function syncDueFacebookPosts() {
               changed = true;
             }
           } catch (error) {
-            console.warn('Facebook scheduled post status check failed:', error.code || error.metaCode || 'META_STATUS_CHECK_FAILED');
+            const metaDetails = [
+              'code=' + (error.code || 'META_STATUS_CHECK_FAILED'),
+              'metaCode=' + (error.metaCode ?? 'unknown'),
+              'metaSubcode=' + (error.metaSubcode ?? 'unknown'),
+              'httpStatus=' + (error.httpStatus ?? 'unknown'),
+              'message=' + safeText(error.message || 'No Meta error message returned.', 240).replace(/\s+/g, ' '),
+            ].join(' ');
+            // Do not log access tokens, request URLs, or raw Axios configuration.
+            console.warn('Facebook scheduled post status check failed:', metaDetails);
             if (now.getTime() - new Date(campaign.scheduledAt).getTime() > 30 * 60 * 1000) {
               facebookResult.status = 'failed';
               facebookResult.message = 'Sylva could not verify the Facebook post with Meta after its scheduled time. Check Meta Business Suite before retrying.';
