@@ -69,6 +69,10 @@ async function getActiveTikTokConnection() {
 function updateCampaignRollup(campaign) {
   const results = campaign.platforms.map((platform) => campaign.publishingResults.find((item) => item.platform === platform)).filter(Boolean);
   if (!results.length) return;
+  if (results.length !== campaign.platforms.length) {
+    campaign.status = 'publishing';
+    return;
+  }
   if (results.every((item) => item.status === 'published')) {
     campaign.status = 'published';
     campaign.publishedAt = results.reduce((latest, item) => item.publishedAt && item.publishedAt > latest ? item.publishedAt : latest, new Date(0));
