@@ -65,3 +65,21 @@ The creative editor can render a split-screen vertical product video and mix an 
 - No credentials or access tokens are returned by the channel-readiness endpoint.
 - Webhook processing is signature-verified.
 - WhatsApp free-form replies are limited to the active 24-hour customer-service window.
+
+## TikTok Content Posting API workflows
+
+The TikTok integration supports two administrator-initiated video submission modes when the connected creator has granted the matching scope:
+
+- **Upload to creator inbox** (`video.upload`): Sylva sends an approved campaign video to TikTok. The creator must open the TikTok inbox notification, review/edit the media and complete publication in TikTok.
+- **Direct Post** (`video.publish`): Sylva first queries the creator's current settings, asks the administrator to choose a privacy option returned by TikTok, and requires an explicit confirmation before submitting the video. TikTok may restrict unaudited app posts to private visibility.
+
+The administrator can refresh the status from Marketing Studio. Sylva maps TikTok's `PROCESSING_UPLOAD` / `PROCESSING_DOWNLOAD` to Publishing, `SEND_TO_USER_INBOX` to Ready for creator action, `PUBLISH_COMPLETE` to Published, and `FAILED` to Failed. An upload is never described as a public post unless TikTok returns `PUBLISH_COMPLETE`.
+
+For the current server-side file-upload workflow, the campaign must contain an approved video asset hosted on the configured Cloudinary domain. Accepted formats are MP4, WEBM and MOV; the backend caps the downloaded video at 25 MB to bound Render memory use. Larger videos, unverified remote media URLs, photo posts, and background scheduled TikTok posting are not supported by this initial workflow.
+
+Set `TIKTOK_APP_AUDITED=true` only after TikTok has approved the app audit. When this variable is absent or false, the UI and API must explain that TikTok can restrict Direct Post visibility to private. This flag does not override TikTok's own restrictions or guarantee public reach.
+
+Relevant official references:
+- https://developers.tiktok.com/docs/en/content-posting-api-reference-upload-video
+- https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post
+- https://developers.tiktok.com/docs/en/content-posting-api-reference-get-video-status
