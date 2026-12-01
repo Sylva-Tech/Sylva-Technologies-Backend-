@@ -347,18 +347,47 @@ router.post('/campaigns/:id/submit-video', async (req, res) => {
       throw error;
     }
     await uploadVideoBytes(initialized.upload_url, buffer, contentType);
+
+    // An accepted binary upload is not proof that TikTok delivered an inbox notification.
+    // Fetch the provider status once before reporting success to the administrator.
+    let initialRemote = null;
+    try {
+      initialRemote = await fetchPublishStatus(accessToken, initialized.publish_id);
+    } catch (statusError) {
+      console.warn('TikTok initial delivery confirmation unavailable:', statusError.providerCode || statusError.code || statusError.message);
+    }
+    const initialProviderStatus = String(initialRemote?.status || 'UPLOAD_ACCEPTED').toUpperCase();
+    const initialPublicIds = Array.isArray(initialRemote?.publicaly_available_post_id)
+      ? initialRemote.publicaly_available_post_id.map(String)
+      : Array.isArray(initialRemote?.publicly_available_post_id)
+        ? initialRemote.publicly_available_post_id.map(String)
+        : [];
     const result = existing || { platform: 'tiktok' };
-    result.status = 'publishing';
+    result.status = initialProviderStatus === 'SEND_TO_USER_INBOX' ? 'ready_to_publish'
+      : initialProviderStatus === 'FAILED' ? 'failed'
+        : initialProviderStatus === 'PUBLISH_COMPLETE' && initialPublicIds.length ? 'published'
+          : initialProviderStatus === 'PUBLISH_COMPLETE' ? 'published_private' : 'publishing';
     result.submissionMode = mode;
-    result.providerStatus = 'UPLOAD_ACCEPTED';
-    result.publicPostIds = [];
+    result.providerStatus = initialProviderStatus;
+    result.publicPostIds = initialPublicIds;
     result.externalId = String(initialized.publish_id);
-    result.externalUrl = '';
-    result.publishedAt = null;
+    result.externalUrl = result.status === 'published'
+      ? 'https://www.tiktok.com/@sylvatechnologies/video/' + encodeURIComponent(initialPublicIds[0])
+      : '';
+    result.publishedAt = ['published', 'published_private'].includes(result.status) ? new Date() : null;
     result.startedAt = new Date();
-    result.message = mode === 'inbox'
-      ? 'Video sent to TikTok. Waiting for TikTok to deliver the creator inbox notification; the creator must finish and publish it in TikTok.'
-      : 'Video uploaded to TikTok Direct Post. Waiting for TikTok processing and publication confirmation.';
+    result.lastStatusCheckedAt = initialRemote ? new Date() : null;
+    result.message = initialProviderStatus === 'SEND_TO_USER_INBOX'
+      ? 'TikTok confirmed that the video was delivered to the creator inbox. Open the TikTok notification to edit and publish it.'
+      : initialProviderStatus === 'FAILED'
+        ? 'TikTok rejected this upload: ' + String(initialRemote?.fail_reason || 'unknown error').slice(0, 200)
+        : initialProviderStatus === 'PUBLISH_COMPLETE' && initialPublicIds.length
+          ? 'TikTok confirmed that the video is publicly available.'
+          : initialProviderStatus === 'PUBLISH_COMPLETE'
+            ? 'TikTok completed the submission, but did not confirm public availability.'
+            : mode === 'inbox'
+              ? 'TikTok accepted the video upload, but inbox delivery is not confirmed yet. Check TikTok delivery status before assuming it arrived.'
+              : 'TikTok accepted the Direct Post upload. Publication is not confirmed yet; check TikTok status.';
     if (!existing) campaign.publishingResults.push(result);
     campaign.activity.push({
       action: 'tiktok_video_submitted',
