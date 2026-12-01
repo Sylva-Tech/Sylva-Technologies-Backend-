@@ -73,10 +73,10 @@ function updateCampaignRollup(campaign) {
     campaign.status = 'publishing';
     return;
   }
-  if (results.every((item) => item.status === 'published')) {
+  if (results.every((item) => ['published', 'published_private'].includes(item.status))) {
     campaign.status = 'published';
     campaign.publishedAt = results.reduce((latest, item) => item.publishedAt && item.publishedAt > latest ? item.publishedAt : latest, new Date(0));
-  } else if (results.some((item) => item.status === 'published') && results.some((item) => ['failed', 'ready_to_publish'].includes(item.status))) {
+  } else if (results.some((item) => ['published', 'published_private'].includes(item.status)) && results.some((item) => ['failed', 'ready_to_publish'].includes(item.status))) {
     campaign.status = 'partially_published';
   } else if (results.every((item) => item.status === 'failed')) {
     campaign.status = 'failed';
@@ -261,7 +261,8 @@ router.get('/status', async (req, res) => {
         videoPublishScopeGranted: publishScopeGranted,
         accessTokenValid,
         directPublishingEnabled: Boolean(publishScopeGranted && accessTokenValid),
-        publicVisibilityLimited: process.env.TIKTOK_APP_AUDITED !== 'true',
+        sandboxMode: String(process.env.TIKTOK_APP_ENV || '').toLowerCase() === 'sandbox',
+        publicVisibilityLimited: String(process.env.TIKTOK_APP_ENV || '').toLowerCase() === 'sandbox' || process.env.TIKTOK_APP_AUDITED !== 'true',
         reason: process.env.TIKTOK_APP_AUDITED === 'true'
           ? 'Direct Post is available for the granted creator permissions. TikTok must still confirm each post.'
           : 'Direct Post is available where video.publish is granted, but TikTok restricts unaudited app posts to private visibility until the app audit is approved.',
@@ -348,6 +349,9 @@ router.post('/campaigns/:id/submit-video', async (req, res) => {
     await uploadVideoBytes(initialized.upload_url, buffer, contentType);
     const result = existing || { platform: 'tiktok' };
     result.status = 'publishing';
+    result.submissionMode = mode;
+    result.providerStatus = 'UPLOAD_ACCEPTED';
+    result.publicPostIds = [];
     result.externalId = String(initialized.publish_id);
     result.externalUrl = '';
     result.publishedAt = null;
@@ -391,10 +395,27 @@ router.post('/campaigns/:id/fetch-status', async (req, res) => {
     if (!result) return res.status(404).json({ success: false, code: 'TIKTOK_SUBMISSION_NOT_FOUND', message: 'No TikTok submission is recorded for this campaign.' });
     const remote = await fetchPublishStatus(accessToken, result.externalId);
     const remoteStatus = String(remote.status || '').toUpperCase();
+    result.providerStatus = remoteStatus;
+    result.lastStatusCheckedAt = new Date();
+    const publicPostIds = Array.isArray(remote.publicaly_available_post_id)
+      ? remote.publicaly_available_post_id.map(String)
+      : Array.isArray(remote.publicly_available_post_id)
+        ? remote.publicly_available_post_id.map(String)
+        : [];
     if (remoteStatus === 'PUBLISH_COMPLETE') {
-      result.status = 'published';
+      result.publicPostIds = publicPostIds;
       result.publishedAt = result.publishedAt || new Date();
-      result.message = 'TikTok confirmed that this video has been published.';
+      if (publicPostIds.length > 0) {
+        result.status = 'published';
+        result.externalUrl = 'https://www.tiktok.com/@sylvatechnologies/video/' + encodeURIComponent(publicPostIds[0]);
+        result.message = 'TikTok confirmed publication and returned a publicly available post ID.';
+      } else {
+        result.status = 'published_private';
+        result.externalUrl = '';
+        result.message = String(process.env.TIKTOK_APP_ENV || '').toLowerCase() === 'sandbox'
+          ? 'TikTok completed the Sandbox test submission, but Sandbox posts are not confirmed as publicly viewable. This is a test result, not a public Sylva post.'
+          : 'TikTok completed the submission, but did not return a publicly available post ID. The post is not confirmed as publicly viewable; unaudited app posts may be private.';
+      }
     } else if (remoteStatus === 'SEND_TO_USER_INBOX') {
       result.status = 'ready_to_publish';
       result.message = 'Video delivered to the TikTok inbox. Open TikTok and finish the post in the creator editing flow.';

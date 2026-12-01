@@ -62,8 +62,12 @@ const marketingCampaignSchema = new mongoose.Schema({
   publishedAt: { type: Date, default: null },
   publishingResults: [{
     platform: { type: String, enum: ['facebook', 'instagram', 'tiktok', 'whatsapp'] },
-    status: { type: String, enum: ['pending', 'publishing', 'ready_to_publish', 'published', 'failed', 'skipped'] },
+    status: { type: String, enum: ['pending', 'publishing', 'ready_to_publish', 'published', 'published_private', 'failed', 'skipped'] },
     externalId: { type: String, default: '' },
+    submissionMode: { type: String, enum: ['inbox', 'direct'], default: null },
+    providerStatus: { type: String, default: '', maxlength: 80 },
+    publicPostIds: { type: [String], default: [] },
+    lastStatusCheckedAt: { type: Date, default: null },
     externalUrl: { type: String, default: '', maxlength: 2000 },
     message: { type: String, default: '', maxlength: 500 },
     publishedAt: { type: Date, default: null },
