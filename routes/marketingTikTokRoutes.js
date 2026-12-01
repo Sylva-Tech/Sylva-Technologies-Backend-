@@ -256,8 +256,11 @@ router.get('/status', async (req, res) => {
       capabilities: {
         videoPublishScopeGranted: publishScopeGranted,
         accessTokenValid,
-        directPublishingEnabled: false,
-        reason: 'TikTok Content Posting API direct publishing remains disabled until creator consent, upload/status workflows and TikTok app audit are completed.',
+        directPublishingEnabled: Boolean(publishScopeGranted && accessTokenValid),
+        publicVisibilityLimited: process.env.TIKTOK_APP_AUDITED !== 'true',
+        reason: process.env.TIKTOK_APP_AUDITED === 'true'
+          ? 'Direct Post is available for the granted creator permissions. TikTok must still confirm each post.'
+          : 'Direct Post is available where video.publish is granted, but TikTok restricts unaudited app posts to private visibility until the app audit is approved.',
       },
     });
   } catch (error) {
