@@ -21,7 +21,11 @@ Configure the existing Meta app:
 
 - Valid OAuth redirect URI: `https://api.sylvatechnologies.co.ke/api/meta/facebook/callback`.
 - Data deletion callback URL: `https://api.sylvatechnologies.co.ke/api/meta/facebook/data-deletion`.
-- Data deletion instructions URL: `https://www.sylvatechnologies.co.ke/privacy`.
+- Privacy policy URL: `https://www.sylvatechnologies.co.ke/privacy`.
+- Terms of Service URL: `https://www.sylvatechnologies.co.ke/terms`.
+- Data deletion instructions URL: `https://www.sylvatechnologies.co.ke/data-deletion`.
+- User support URL: `https://www.sylvatechnologies.co.ke/contact`.
+- User support email: `support@sylvatechnologies.co.ke`.
 - Request only `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts` for this integration.
 
 The administrator connecting the Page must have the Page's `CREATE_CONTENT` or `MANAGE` task. Sylva verifies the exact Page name and does not connect similarly named Pages.
