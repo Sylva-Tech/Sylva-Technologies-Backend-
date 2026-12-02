@@ -9,7 +9,7 @@ const Product = require('../models/Product');
 const MetaPageConnection = require('../models/MetaPageConnection');
 const TikTokConnection = require('../models/TikTokConnection');
 const { generateMarketingVideoScript } = require('../services/marketingVideoAI');
-const { schedulePagePost, publishInstagramMedia, refreshInstagramAccount, getPagePostStatus, deleteScheduledPagePost } = require('../services/metaFacebookService');
+const { schedulePagePost, publishPagePostNow, publishInstagramMedia, refreshInstagramAccount, getPagePostStatus, deleteScheduledPagePost } = require('../services/metaFacebookService');
 
 const router = express.Router();
 const campaignLimiter = rateLimit({
@@ -482,6 +482,68 @@ router.post('/campaigns/:id/reject', async (req, res) => {
   }
 });
 
+
+
+router.post('/campaigns/:id/publish/facebook', async (req, res) => {
+  let campaign;
+  try {
+    campaign = await MarketingCampaign.findById(req.params.id);
+    if (!campaign) return res.status(404).json({ success: false, message: 'Campaign not found.' });
+    if (campaign.status !== 'approved') return res.status(409).json({ success: false, message: 'Approve the campaign before publishing it.' });
+    if (!campaign.reviewedAt || !campaign.reviewedBy) return res.status(409).json({ success: false, code: 'AD_REVIEW_REQUIRED', message: 'Preview the approved advert and confirm your review before publishing.' });
+    if (!campaign.platforms.includes('facebook')) return res.status(422).json({ success: false, message: 'Select Facebook for this campaign before publishing.' });
+    const previous = campaign.publishingResults.find((item) => item.platform === 'facebook');
+    if (previous?.status === 'published') return res.status(409).json({ success: false, message: 'This campaign is already published to Facebook.', publishingResult: previous });
+    if (previous?.status === 'publishing') return res.status(409).json({ success: false, message: 'Facebook publication is already in progress. Check the Page before retrying.' });
+
+    const connection = await MetaPageConnection.findOne({ key: 'sylva-facebook-page' })
+      .select('+pageTokenCiphertext +pageTokenIv +pageTokenAuthTag');
+    if (!connection) return res.status(409).json({ success: false, code: 'META_PAGE_NOT_CONNECTED', message: 'Connect the official Sylva Technologies Facebook Page through Meta first.' });
+
+    campaign.publishingResults = campaign.publishingResults.filter((item) => item.platform !== 'facebook');
+    campaign.publishingResults.push({ platform: 'facebook', status: 'publishing', startedAt: new Date(), message: 'Sending the approved video or post to the Sylva Technologies Facebook Page now.' });
+    campaign.status = 'publishing';
+    await campaign.save();
+
+    let result;
+    try {
+      result = await publishPagePostNow(connection, campaign);
+    } catch (publishError) {
+      const failed = campaign.publishingResults.find((item) => item.platform === 'facebook');
+      if (failed) {
+        failed.status = 'failed';
+        failed.message = safeText(publishError.message || 'Meta did not confirm publication. Check the Facebook Page before retrying.', 500);
+      }
+      campaign.status = 'failed';
+      campaign.lastError = safeText(publishError.message || 'Facebook publication failed.', 500);
+      campaign.activity.push(activity('facebook_publish_failed', campaign.lastError, req.user._id));
+      await campaign.save();
+      console.error('Facebook immediate publishing failed:', publishError.code || publishError.metaCode || 'META_PUBLISH_FAILED');
+      return res.status(502).json({
+        success: false,
+        code: publishError.code || 'META_PUBLISH_FAILED',
+        message: safeText(publishError.message || 'Facebook could not confirm publication. Check the Page before retrying.', 500),
+      });
+    }
+
+    const published = campaign.publishingResults.find((item) => item.platform === 'facebook');
+    published.status = 'published';
+    published.externalId = result.externalId;
+    published.externalUrl = '';
+    published.publishedAt = new Date();
+    published.message = 'Published immediately to the official Sylva Technologies Facebook Page.';
+    const otherPlatformsPending = campaign.platforms.some((platform) => platform !== 'facebook');
+    campaign.status = otherPlatformsPending ? 'partially_published' : 'published';
+    if (!otherPlatformsPending) campaign.publishedAt = new Date();
+    campaign.lastError = '';
+    campaign.activity.push(activity('facebook_published', 'Approved campaign published immediately to the official Sylva Technologies Facebook Page.', req.user._id));
+    await campaign.save();
+    return res.json({ success: true, campaign, publishingResult: result, message: 'Published successfully to the Sylva Technologies Facebook Page.' });
+  } catch (error) {
+    console.error('Facebook immediate publishing route failed:', error.code || error.metaCode || error.message);
+    return res.status(500).json({ success: false, code: error.code || 'FACEBOOK_PUBLISH_FAILED', message: safeText(error.message || 'Unable to publish to Facebook.', 500) });
+  }
+});
 
 router.post('/campaigns/:id/publish/instagram', async (req, res) => {
   try {
