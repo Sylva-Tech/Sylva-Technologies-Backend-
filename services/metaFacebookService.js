@@ -432,6 +432,48 @@ async function publishInstagramMedia(connection, campaign) {
   return { externalId: String(published.id), externalUrl: permalink, mediaType: isVideo ? 'REELS' : 'IMAGE' };
 }
 
+async function publishPagePostNow(connection, campaign) {
+  const token = decryptPageToken(connection);
+  const platformContent = campaign.content?.facebook || {};
+  const asset = Array.isArray(campaign.assets) ? campaign.assets.find((item) => item.status === 'approved' && item.url) : null;
+  const captionParts = [
+    platformContent.caption || campaign.content?.body || campaign.content?.headline || campaign.name,
+    ...(Array.isArray(platformContent.hashtags) ? platformContent.hashtags : []),
+    platformContent.callToAction || '',
+    (asset || campaign.product?.image) && campaign.product?.productUrl ? campaign.product.productUrl : (campaign.destination?.url || ''),
+  ].filter(Boolean);
+  const message = captionParts.join('\n\n').slice(0, 5000);
+  let path = `${connection.pageId}/feed`;
+  const params = { message };
+
+  if (asset?.kind === 'video') {
+    path = `${connection.pageId}/videos`;
+    params.file_url = asset.url;
+    params.description = message;
+    params.title = String(campaign.content?.headline || campaign.name).slice(0, 255);
+  } else if (asset) {
+    path = `${connection.pageId}/photos`;
+    params.url = asset.url;
+    params.caption = message;
+  } else if (campaign.product?.image) {
+    path = `${connection.pageId}/photos`;
+    params.url = campaign.product.image;
+    params.caption = message;
+  } else if (campaign.product?.productUrl) {
+    params.link = campaign.product.productUrl;
+  }
+
+  // No scheduled_publish_time or published=false: Meta publishes immediately.
+  const response = await graphRequest(path, params, token, 'POST');
+  const externalId = response?.post_id || response?.id;
+  if (!externalId) {
+    const error = new Error('Meta did not return a Facebook post or video ID. Check the Sylva Technologies Page before retrying.');
+    error.code = 'META_POST_ID_MISSING';
+    throw error;
+  }
+  return { externalId: String(externalId), mediaId: response?.id ? String(response.id) : '' };
+}
+
 async function getPagePostStatus(connection, postId) {
   const token = decryptPageToken(connection);
   return graphRequest(String(postId), { fields: 'id,is_published,permalink_url,scheduled_publish_time' }, token);
@@ -458,6 +500,7 @@ module.exports = {
   getManagedPages,
   chooseSylvaPage,
   schedulePagePost,
+  publishPagePostNow,
   publishInstagramMedia,
   refreshInstagramAccount,
   getPagePostStatus,
