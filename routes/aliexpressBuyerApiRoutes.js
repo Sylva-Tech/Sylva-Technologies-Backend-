@@ -1027,23 +1027,55 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     const seoMetaDescription = String(req.body?.seoMetaDescription ?? aiDraft?.seoMetaDescription ?? approvedShortDescription).trim().slice(0, 155);
     const marketingTags = (Array.isArray(req.body?.marketingTags) ? req.body.marketingTags : aiDraft?.marketingTags || []).map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12);
     const socialPromoCaption = String(req.body?.socialPromoCaption ?? aiDraft?.socialPromoCaption ?? '').trim().slice(0, 1000);
+    // Map approved supplier items into the same catalogue shape used by
+    // Google Sheets. Supplier-only values are kept in specifications; they
+    // must never replace the manufacturer's public brand.
+    const oldPrice = Number(req.body?.oldPrice) > price ? Number(req.body.oldPrice) : 0;
+    const discount = oldPrice > price ? Math.round(((oldPrice - price) / oldPrice) * 100) : 0;
+    const requestedDeliveryFee = Number(req.body?.deliveryFee);
+    const deliveryFee = Number.isFinite(requestedDeliveryFee) && requestedDeliveryFee >= 0 ? requestedDeliveryFee : 0;
+    const deliveryDays = Number(record.shippingDays);
+    const deliveryDuration = String(req.body?.deliveryDuration || (Number.isFinite(deliveryDays) && deliveryDays > 0 ? deliveryDays + ' days (supplier estimate)' : '')).trim().slice(0, 120);
+    const returnPolicy = String(req.body?.returnPolicy || aiDraft?.returnPolicyNote || 'Returns and refunds are governed by the Sylva Technologies store Returns & Refunds policy. Confirm eligibility and conditions under the published store policy before purchase.').trim().slice(0, 500);
+    const supplierSpecifications = {
+      ...publicSpecifications,
+      supplier: 'AliExpress',
+      supplierProductId: record.providerProductId,
+      supplierStoreName: record.supplierStoreName || '',
+      supplierStoreUrl: record.supplierStoreUrl || '',
+      supplierCurrency: currency,
+      supplierPrice: supplierPrice,
+      shippingHandledBy: 'AliExpress',
+    };
     const published = await Product.create({
       name: title, slug, sku, code: productCode, source: 'aliexpress', origin: 'aliexpress', brand, category: category._id,
+      subcategory: String(req.body?.subcategory || aiDraft?.suggestedCategory || '').trim().slice(0, 120),
       description, shortDescription: approvedShortDescription,
       keyFeatures: approvedKeyFeatures,
       seoTitle, seoMetaDescription, marketingTags, socialPromoCaption,
-      returnPolicy: String(aiDraft?.returnPolicyNote || 'Returns and refunds are governed by the Sylva Technologies store Returns & Refunds policy. Confirm eligibility and conditions under the published store policy before purchase.').slice(0, 500),
+      price, oldPrice, discount,
+      images, stock: approvedStock, condition: 'New',
+      warranty: String(req.body?.warranty || '').trim().slice(0, 80),
+      warrantyDuration: String(req.body?.warrantyDuration || '').trim().slice(0, 120),
+      warrantyTerms: String(req.body?.warrantyTerms || '').trim().slice(0, 1000),
+      deliveryDuration,
+      deliveryFee,
+      deliveryTerms: String(req.body?.deliveryTerms || 'Shipping is handled by the supplier; final shipping cost and delivery estimate should be confirmed before purchase.').trim().slice(0, 500),
+      deliveryLocations: String(req.body?.deliveryLocations || 'Kenya').trim().slice(0, 300),
+      returnPeriod: String(req.body?.returnPeriod || '').trim().slice(0, 80),
+      returnPolicy,
+      returnConditions: String(req.body?.returnConditions || '').trim().slice(0, 1000),
+      whatsIncluded: String(req.body?.whatsIncluded || '').trim().slice(0, 1000),
       contentGeneration: aiDraft ? {
         provider: 'sylva', model: aiDraft.model || '', sourceHash: aiDraft.sourceHash || '',
         generatedAt: aiDraft.generatedAt || null,
         generatedFields: ['brand', 'specifications', 'keyFeatures', 'shortDescription', 'description', 'seoTitle', 'seoMetaDescription', 'marketingTags', 'socialPromoCaption', 'returnPolicy'],
         warnings: aiDraft.warnings || [], researchSources: aiDraft.researchSources || [],
       } : undefined,
-      price, oldPrice: Number(req.body?.oldPrice) > price ? Number(req.body.oldPrice) : 0,
-      images, stock: approvedStock, condition: 'New',
       isActive: true, approvalStatus: 'approved', approvedAt: new Date(), approvedBy: req.user._id,
-      seller: null, featured: false, flashSale: false, offer: false,
-      specifications: { ...publicSpecifications },
+      seller: null, featured: false, isNew: false, flashSale: false, offer: false,
+      offerMessage: '', offerStartDate: null, offerEndDate: null,
+      specifications: supplierSpecifications,
     });
 
     record.status = 'approved';
