@@ -633,7 +633,7 @@ const extractAliExpressDescriptionFeatures = (rawDescription) => {
     const plain = stripAliExpressHtml(html);
     plain.split(/\n|[•▪●]/)
       .map((line) => line.replace(/^\s*[-*]+\s*/, '').trim())
-      .filter((line) => line.length >= 8)
+      .filter((line) => line.length >= 8 && !line.includes(' | '))
       .forEach(add);
   }
   return candidates.slice(0, 8);
@@ -767,7 +767,7 @@ const extractAliExpressProductAttributes = (productResult) => {
   const titleAttributes = extractAliExpressTitleAttributes(base.subject || productResult?.subject || '');
   for (const item of [...descriptionAttributes, ...titleAttributes]) {
     const normalized = String(item.name || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-    if (item.name && item.value && normalized && !attributes.has(normalized)) {
+    if (item.name && item.value && normalized && !ignored.test(String(item.name)) && !attributes.has(normalized)) {
       attributes.set(normalized, { name: String(item.name).slice(0, 80), value: String(item.value).slice(0, 240) });
     }
   }
@@ -1321,7 +1321,8 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
     const currentSpecifications = product.specifications?.toObject?.() || product.specifications || {};
     const refreshedPublicSpecifications = Object.fromEntries(
       (Array.isArray(normalized.productAttributes) ? normalized.productAttributes : [])
-        .filter((attribute) => attribute?.name && attribute?.value)
+        .filter((attribute) => attribute?.name && attribute?.value &&
+          !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name)))
         .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)])
     );
     product.specifications = {
