@@ -1874,3 +1874,4 @@ module.exports.getFeedItemIds = getFeedItemIds;
 module.exports.normalizeAliExpressProduct = normalizeAliExpressProduct;
 module.exports.extractAliExpressProductAttributes = extractAliExpressProductAttributes;
 module.exports.getUsableBuyerToken = getUsableBuyerToken;
+module.exports.getAliExpressSupplierProductId = getAliExpressSupplierProductId;
