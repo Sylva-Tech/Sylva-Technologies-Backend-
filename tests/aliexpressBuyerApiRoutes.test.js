@@ -199,7 +199,7 @@ test('AliExpress product normalization imports documented ae_item_properties and
           product_id: '1005009876543210',
           subject: 'Anbernic RG35XX H Hand-held Consoles For Playing Video Games 3.5-inch IPS 640*480 Screen Retro Game Player 3300 mAh 5000+ Games',
           currency_code: 'USD',
-          detail: '<table><tr><td>Operating System</td><td>Linux</td></tr><tr><td>Controller</td><td>Hall-style joystick</td></tr></table>',
+          detail: '<table><tr><td>Operating System</td><td>Linux</td></tr><tr><td>Controller</td><td>Hall-style joystick</td></tr></table><ul><li>Portable retro gaming system for play on the move</li><li>Horizontal handheld layout with dual analog controls</li></ul>',
         },
         ae_item_properties: [
           { attr_name: 'Screen Size', attr_value: '3.5 inch' },
@@ -223,6 +223,8 @@ test('AliExpress product normalization imports documented ae_item_properties and
   assert.equal(attributes.get('preloaded games'), '5000+ games');
   assert.equal(normalized.sourcePayload.descriptionAvailable, true);
   assert.ok(normalized.sourcePayload.attributeCount >= 8);
+  assert.ok(normalized.keyFeatures.includes('Portable retro gaming system for play on the move'));
+  assert.ok(normalized.keyFeatures.includes('Horizontal handheld layout with dual analog controls'));
 });
 
 test('AliExpress title-derived specifications are limited to facts explicitly present in the supplier title', () => {
