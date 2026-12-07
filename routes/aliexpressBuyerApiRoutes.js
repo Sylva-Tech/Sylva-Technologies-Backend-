@@ -1168,7 +1168,7 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     const descriptionCandidate = normalizeComparableText(preferredDescription) === titleSignature
       ? sourceDescription
       : preferredDescription || sourceDescription;
-    const description = String(descriptionCandidate || '').trim().slice(0, 12000);
+    let description = String(descriptionCandidate || '').trim().slice(0, 12000);
     const requestedBrand = String(req.body?.brand || '').trim();
     const titleBrand = title.match(/^(HP|Lenovo|Dell|Samsung|Apple|Xiaomi|JBL|Sony|Anker|Baseus|Ugreen|Logitech|Asus|Acer|Huawei|Microsoft|Canon|Epson|D-Link|TP-Link|Netgear|Tenda|Mercusys|KZ|AOC|MSI|Gigabyte|Razer|Hikvision|Dahua)\b/i)?.[1] || '';
     const validBrand = (value) => { const candidate = String(value || '').trim(); return candidate && !/^(aliexpress|sylva technologies|unknown|generic)$/i.test(candidate) ? candidate : ''; };
@@ -1225,6 +1225,7 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
       .filter((item) => item && normalizeComparableText(item) !== titleSignature)
       .slice(0, 8);
     const approvedKeyFeatures = requestedKeyFeatures.length ? requestedKeyFeatures : keyFeatures;
+    if (!description && approvedKeyFeatures.length) description = approvedKeyFeatures.join('\n').slice(0, 12000);
     const featureSummary = approvedKeyFeatures.join(' • ').slice(0, 300);
     const requestedShortDescription = String(req.body?.shortDescription || '').trim();
     const draftShortDescription = String(aiDraft?.shortDescription || '').trim();
