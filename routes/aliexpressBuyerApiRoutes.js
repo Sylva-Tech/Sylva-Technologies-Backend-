@@ -1157,7 +1157,18 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     if (title.length < 3) return res.status(400).json({ success: false, message: 'A product title is required.' });
     const aiDraft = record.aiContentDraft?.status === 'generated' ? record.aiContentDraft : null;
     const sourceDescription = sanitizeAliExpressDescription(record.sourcePayload?.rawDescription || '');
-    const description = String(req.body?.description || aiDraft?.description || sourceDescription).trim().slice(0, 12000);
+    const normalizeComparableText = (value) => stripAliExpressHtml(value)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    const titleSignature = normalizeComparableText(title);
+    const requestedDescription = String(req.body?.description || '').trim();
+    const draftDescription = String(aiDraft?.description || '').trim();
+    const preferredDescription = requestedDescription || draftDescription;
+    const descriptionCandidate = normalizeComparableText(preferredDescription) === titleSignature
+      ? sourceDescription
+      : preferredDescription || sourceDescription;
+    const description = String(descriptionCandidate || '').trim().slice(0, 12000);
     const requestedBrand = String(req.body?.brand || '').trim();
     const titleBrand = title.match(/^(HP|Lenovo|Dell|Samsung|Apple|Xiaomi|JBL|Sony|Anker|Baseus|Ugreen|Logitech|Asus|Acer|Huawei|Microsoft|Canon|Epson|D-Link|TP-Link|Netgear|Tenda|Mercusys|KZ|AOC|MSI|Gigabyte|Razer|Hikvision|Dahua)\b/i)?.[1] || '';
     const validBrand = (value) => { const candidate = String(value || '').trim(); return candidate && !/^(aliexpress|sylva technologies|unknown|generic)$/i.test(candidate) ? candidate : ''; };
@@ -1198,17 +1209,30 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     ]
       .filter(safePublicAttribute)
       .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)]));
-    const sourceKeyFeatures = Array.isArray(record.keyFeatures) && record.keyFeatures.length
-      ? record.keyFeatures.filter((feature) => typeof feature === 'string' && feature.trim()).slice(0, 8)
-      : buildAliExpressKeyFeatures(record.productAttributes);
-    const aiKeyFeatures = Array.isArray(aiDraft?.keyFeatures) ? aiDraft.keyFeatures : [];
+    const sourceKeyFeatures = (Array.isArray(record.keyFeatures) && record.keyFeatures.length
+      ? record.keyFeatures
+      : buildAliExpressKeyFeatures(record.productAttributes))
+      .filter((feature) => typeof feature === 'string' && feature.trim() &&
+        normalizeComparableText(feature) !== titleSignature)
+      .slice(0, 8);
+    const aiKeyFeatures = (Array.isArray(aiDraft?.keyFeatures) ? aiDraft.keyFeatures : [])
+      .filter((feature) => typeof feature === 'string' && feature.trim() &&
+        normalizeComparableText(feature) !== titleSignature)
+      .slice(0, 8);
     const keyFeatures = sourceKeyFeatures.length ? sourceKeyFeatures : aiKeyFeatures;
-    const featureSummary = keyFeatures.join(' • ').slice(0, 300);
-    const approvedKeyFeatures = Array.isArray(req.body?.keyFeatures) && req.body.keyFeatures.length
-      ? req.body.keyFeatures.map((item) => String(item).trim()).filter(Boolean).slice(0, 8)
-      : keyFeatures.slice(0, 8);
+    const requestedKeyFeatures = (Array.isArray(req.body?.keyFeatures) ? req.body.keyFeatures : [])
+      .map((item) => String(item || '').trim())
+      .filter((item) => item && normalizeComparableText(item) !== titleSignature)
+      .slice(0, 8);
+    const approvedKeyFeatures = requestedKeyFeatures.length ? requestedKeyFeatures : keyFeatures;
+    const featureSummary = approvedKeyFeatures.join(' • ').slice(0, 300);
+    const requestedShortDescription = String(req.body?.shortDescription || '').trim();
+    const draftShortDescription = String(aiDraft?.shortDescription || '').trim();
+    const shortDescriptionCandidate = requestedShortDescription || draftShortDescription;
     const approvedShortDescription = String(
-      req.body?.shortDescription || aiDraft?.shortDescription || featureSummary || sourceDescription.slice(0, 160)
+      normalizeComparableText(shortDescriptionCandidate) === titleSignature
+        ? (featureSummary || sourceDescription.slice(0, 160))
+        : (shortDescriptionCandidate || featureSummary || sourceDescription.slice(0, 160))
     ).trim().slice(0, 500);
     const seoTitle = String(req.body?.seoTitle ?? aiDraft?.seoTitle ?? title).trim().slice(0, 60);
     const seoMetaDescription = String(req.body?.seoMetaDescription ?? aiDraft?.seoMetaDescription ?? approvedShortDescription).trim().slice(0, 155);
