@@ -556,54 +556,176 @@ const getAliExpressSkuRows = (value) => {
 };
 
 
+const decodeAliExpressText = (value) => String(value ?? '')
+  .replace(/&nbsp;|&#160;/gi, ' ')
+  .replace(/&amp;/gi, '&')
+  .replace(/&quot;/gi, '"')
+  .replace(/&#39;|&apos;/gi, "'")
+  .replace(/&lt;/gi, '<')
+  .replace(/&gt;/gi, '>')
+  .replace(/&#(\d+);/g, (_, code) => {
+    const point = Number(code);
+    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : '';
+  });
+
+const stripAliExpressHtml = (value) => decodeAliExpressText(String(value || '')
+  .replace(/<(script|style|iframe|object|svg|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+  .replace(/<br\s*\/?>|<\/(?:p|li|div|tr|h[1-6])\s*>/gi, '\n')
+  .replace(/<\/(?:td|th)\s*>/gi, ' | ')
+  .replace(/<[^>]*>/g, ' '))
+  .replace(/\r/g, '')
+  .split('\n')
+  .map((line) => line.replace(/\s+/g, ' ').trim())
+  .filter(Boolean)
+  .join('\n')
+  .slice(0, 12000);
+
+const extractAliExpressDescriptionAttributes = (rawDescription) => {
+  const rows = [];
+  const html = String(rawDescription || '');
+  const addRow = (cells) => {
+    const label = stripAliExpressHtml(cells[0] || '').replace(/[：:]\s*$/, '').trim();
+    const value = stripAliExpressHtml(cells.slice(1).join(' ') || '').trim();
+    if (label && value) rows.push({ name: label, value });
+  };
+
+  // AliExpress detail HTML often exposes specification tables as <tr><td>name</td><td>value</td>.
+  for (const match of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...match[1].matchAll(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)\s*>/gi)]
+      .map((cell) => cell[1]);
+    if (cells.length >= 2) addRow(cells);
+  }
+
+  // Also read clearly labelled facts from plain text and HTML paragraphs.
+  const plainText = stripAliExpressHtml(html);
+  const knownLabels = [
+    'Model Number', 'Model', 'Screen Size', 'Display Size', 'Display Type',
+    'Screen Type', 'Screen Resolution', 'Resolution', 'Battery Capacity',
+    'Battery', 'Processor', 'CPU', 'RAM', 'Memory', 'Storage', 'Operating System',
+    'Connectivity', 'Bluetooth Version', 'Bluetooth', 'Wi-Fi', 'Wireless',
+    'Refresh Rate', 'Camera', 'Material', 'Dimensions', 'Weight',
+    'Supported Formats', 'Game Count', 'Preloaded Games',
+  ];
+  const labelPattern = new RegExp('(?:^|\\n|[|•])\\s*(' + knownLabels.join('|') + ')\\s*[:：]\\s*', 'gi');
+  const matches = [...plainText.matchAll(labelPattern)];
+  matches.forEach((match, index) => {
+    const valueStart = match.index + match[0].length;
+    const valueEnd = matches[index + 1]?.index ?? plainText.length;
+    const value = plainText.slice(valueStart, valueEnd).replace(/^[\s|:：-]+|[\s|,;]+$/g, '').trim();
+    if (value) rows.push({ name: match[1], value });
+  });
+  return rows;
+};
+
+const extractAliExpressTitleAttributes = (titleValue) => {
+  const title = String(titleValue || '');
+  const rows = [];
+  const add = (name, value) => {
+    const cleanValue = String(value || '').replace(/\s+/g, ' ').trim();
+    if (cleanValue && !rows.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      rows.push({ name, value: cleanValue.slice(0, 240) });
+    }
+  };
+
+  const model = title.match(/\b(RG\d{2,}[A-Z0-9]*(?:\s+[A-Z])?)\b/i)?.[1];
+  if (model) add('Model', model.toUpperCase().replace(/\s+/g, ' '));
+
+  const screenSize = title.match(/\b(\d+(?:\.\d+)?)\s*[- ]?inch(?:es)?\b/i)?.[1];
+  if (screenSize) add('Screen Size', screenSize + ' inch');
+
+  const displayType = title.match(/\b(IPS|AMOLED|OLED|TFT|LCD)\b/i)?.[1];
+  if (displayType && screenSize) add('Display Type', displayType.toUpperCase());
+
+  const resolution = title.match(/\b(\d{3,4})\s*[*x×]\s*(\d{3,4})\b/i);
+  if (resolution) add('Screen Resolution', resolution[1] + ' × ' + resolution[2]);
+
+  const battery = title.match(/\b(\d{3,6})\s*mAh\b/i)?.[1];
+  if (battery) add('Battery Capacity', battery + ' mAh');
+
+  const games = title.match(/\b(\d[\d,]*\+?)\s*(?:pre[- ]?loaded\s*)?games?\b/i)?.[1];
+  if (games) add('Preloaded Games', games + ' games');
+
+  const bluetooth = title.match(/\bBluetooth\s+([\d.]+)\b/i)?.[1];
+  if (bluetooth) add('Bluetooth Version', bluetooth);
+
+  const microphones = title.match(/\b(\d+)\s*MICs?\b/i)?.[1];
+  if (microphones) add('Microphones', microphones);
+
+  const ram = title.match(/\b(\d{1,3})\s*GB\s*(?:RAM|memory)\b/i)?.[1];
+  if (ram) add('RAM', ram + ' GB');
+
+  const storage = title.match(/\b(\d+(?:\.\d+)?\s*(?:GB|TB))\s*(?:SSD|HDD|ROM|storage)\b/i)?.[1];
+  if (storage) add('Storage', storage.replace(/\s+/g, ' '));
+
+  const refreshRate = title.match(/\b(\d{2,3})\s*Hz\b/i)?.[1];
+  if (refreshRate) add('Refresh Rate', refreshRate + ' Hz');
+
+  const processor = title.match(/\b(Intel\s+Core\s+i[3579](?:\s+\d{1,2}(?:st|nd|rd|th)?\s+Gen)?|AMD\s+Ryzen\s+[3579]\s*\d{3,4}[A-Z]?)\b/i)?.[1];
+  if (processor) add('Processor', processor);
+
+  return rows;
+};
+
 const extractAliExpressProductAttributes = (productResult) => {
   const containers = [];
   const visited = new Set();
   const walk = (node, depth = 0) => {
-    if (!node || typeof node !== 'object' || depth > 8 || visited.has(node)) return;
+    if (!node || typeof node !== 'object' || depth > 10 || visited.has(node)) return;
     visited.add(node);
+    if (Array.isArray(node)) {
+      node.forEach((item) => walk(item, depth + 1));
+      return;
+    }
     for (const [key, value] of Object.entries(node)) {
-      if (/propert(?:y|ies)|attribute|specification|item_specific/i.test(key)) containers.push(value);
+      if (/ae_item_properties|item_properties|propert(?:y|ies)|attribute|specification|item_specific/i.test(key)) {
+        containers.push(value);
+      }
       if (value && typeof value === 'object') walk(value, depth + 1);
     }
   };
   walk(productResult);
 
   const ignored = /supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|properties|attributes|specifications|^items?$/i;
-  const clean = (value) => String(value ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const clean = (value) => stripAliExpressHtml(value).replace(/\s+/g, ' ').trim().slice(0, 240);
   const valueText = (value, depth = 0) => {
-    if (depth > 3 || value == null) return '';
+    if (depth > 4 || value == null) return '';
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return clean(value);
     if (Array.isArray(value)) return value.map((item) => valueText(item, depth + 1)).filter(Boolean).join(', ').slice(0, 240);
     if (typeof value === 'object') {
-      for (const key of ['display_value', 'value_name', 'attr_value', 'property_value', 'value', 'name', 'label']) {
+      for (const key of ['display_value', 'value_name', 'attr_value', 'attribute_value', 'property_value', 'value', 'name', 'label']) {
         if (value[key] != null) {
           const text = valueText(value[key], depth + 1);
           if (text) return text;
         }
       }
+      const start = value.attr_value_start ?? value.value_start;
+      const end = value.attr_value_end ?? value.value_end;
+      const unit = value.attr_value_unit ?? value.value_unit ?? '';
+      if (start != null && end != null) return clean(String(start) + '–' + String(end) + (unit ? ' ' + unit : ''));
     }
     return '';
   };
+
   const attributes = new Map();
   const add = (labelValue, rawValue) => {
     const label = clean(labelValue).replace(/[_-]+/g, ' ');
     const value = valueText(rawValue);
     if (!label || !value || label.length > 80 || ignored.test(label)) return;
-    const normalized = label.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalized = label.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     if (!normalized || attributes.has(normalized)) return;
     attributes.set(normalized, { name: label, value });
   };
   const parse = (node, depth = 0) => {
-    if (!node || typeof node !== 'object' || depth > 6) return;
+    if (!node || typeof node !== 'object' || depth > 8) return;
     if (Array.isArray(node)) {
       node.forEach((item) => parse(item, depth + 1));
       return;
     }
-    const label = node.attr_name || node.attribute_name || node.property_name || node.propertyName ||
-      node.attributeName || node.name || node.label || node.key;
-    const value = node.attr_value || node.attribute_value || node.property_value || node.propertyValue ||
-      node.attributeValue || node.display_value || node.value_name || node.value;
+    const label = node.attr_name || node.attrName || node.attribute_name || node.attributeName ||
+      node.property_name || node.propertyName || node.name || node.label || node.key;
+    const value = node.attr_value ?? node.attrValue ?? node.attribute_value ?? node.attributeValue ??
+      node.property_value ?? node.propertyValue ?? node.display_value ?? node.displayValue ??
+      node.value_name ?? node.valueName ?? node.value;
     if (label && value != null) add(label, value);
     for (const [key, child] of Object.entries(node)) {
       if (typeof child !== 'object' || child == null) continue;
@@ -615,7 +737,34 @@ const extractAliExpressProductAttributes = (productResult) => {
     }
   };
   containers.forEach((container) => parse(container));
+
+  const base = productResult?.ae_item_base_info_dto || {};
+  const rawDescription = base.detail || base.mobile_detail || base.product_description ||
+    productResult?.detail || productResult?.description || '';
+  const descriptionAttributes = extractAliExpressDescriptionAttributes(rawDescription);
+  const titleAttributes = extractAliExpressTitleAttributes(base.subject || productResult?.subject || '');
+  for (const item of [...descriptionAttributes, ...titleAttributes]) {
+    const normalized = String(item.name || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    if (item.name && item.value && normalized && !attributes.has(normalized)) {
+      attributes.set(normalized, { name: String(item.name).slice(0, 80), value: String(item.value).slice(0, 240) });
+    }
+  }
   return [...attributes.values()].slice(0, 40);
+};
+
+const buildAliExpressKeyFeatures = (attributes) => (Array.isArray(attributes) ? attributes : [])
+  .filter((attribute) => attribute?.name && attribute?.value &&
+    !/supplier|seller|store|shipping|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider/i.test(String(attribute.name)))
+  .slice(0, 8)
+  .map((attribute) => String(attribute.name).trim() + ': ' + String(attribute.value).trim());
+
+const sanitizeAliExpressDescription = (value) => {
+  const privateLine = /supplier|aliexpress|seller\s+(?:id|name|url|store)|wholesale|purchase\s+price|cost\s+price|shipping\s+(?:fee|cost|handled)|freight|commission|profit\s+margin|markup|exchange\s+rate|tracking\s+(?:number|url)/i;
+  return stripAliExpressHtml(value)
+    .split('\n')
+    .filter((line) => line && !privateLine.test(line))
+    .join('\n')
+    .slice(0, 12000);
 };
 
 const normalizeAliExpressProduct = (payload, productId, currency) => {
