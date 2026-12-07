@@ -1198,7 +1198,9 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     ]
       .filter(safePublicAttribute)
       .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)]));
-    const sourceKeyFeatures = buildAliExpressKeyFeatures(record.productAttributes);
+    const sourceKeyFeatures = Array.isArray(record.keyFeatures) && record.keyFeatures.length
+      ? record.keyFeatures.filter((feature) => typeof feature === 'string' && feature.trim()).slice(0, 8)
+      : buildAliExpressKeyFeatures(record.productAttributes);
     const aiKeyFeatures = Array.isArray(aiDraft?.keyFeatures) ? aiDraft.keyFeatures : [];
     const keyFeatures = sourceKeyFeatures.length ? sourceKeyFeatures : aiKeyFeatures;
     const featureSummary = keyFeatures.join(' • ').slice(0, 300);
@@ -1331,7 +1333,9 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
       supplierStoreUrl: storeUrl,
       shippingHandledBy: 'AliExpress',
     };
-    const refreshedKeyFeatures = buildAliExpressKeyFeatures(normalized.productAttributes);
+    const refreshedKeyFeatures = Array.isArray(normalized.keyFeatures) && normalized.keyFeatures.length
+      ? normalized.keyFeatures.slice(0, 8)
+      : buildAliExpressKeyFeatures(normalized.productAttributes);
     const normalizeComparableText = (value) => stripAliExpressHtml(value)
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, ' ')
@@ -1376,6 +1380,7 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
           supplierBrand: normalized.supplierBrand || '',
           sellerId: normalized.sellerId || '',
           productAttributes: normalized.productAttributes || [],
+          keyFeatures: normalized.keyFeatures || [],
           sourcePayload: normalized.sourcePayload || {},
           syncedAt: new Date(),
         },
