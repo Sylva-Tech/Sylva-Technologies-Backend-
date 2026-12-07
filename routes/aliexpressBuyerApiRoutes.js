@@ -1126,7 +1126,8 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     const title = String(req.body?.title || record.title || '').trim().slice(0, 500);
     if (title.length < 3) return res.status(400).json({ success: false, message: 'A product title is required.' });
     const aiDraft = record.aiContentDraft?.status === 'generated' ? record.aiContentDraft : null;
-    const description = String(req.body?.description || aiDraft?.description || title).trim().slice(0, 12000);
+    const sourceDescription = sanitizeAliExpressDescription(record.sourcePayload?.rawDescription || '');
+    const description = String(req.body?.description || aiDraft?.description || sourceDescription).trim().slice(0, 12000);
     const requestedBrand = String(req.body?.brand || '').trim();
     const titleBrand = title.match(/^(HP|Lenovo|Dell|Samsung|Apple|Xiaomi|JBL|Sony|Anker|Baseus|Ugreen|Logitech|Asus|Acer|Huawei|Microsoft|Canon|Epson|D-Link|TP-Link|Netgear|Tenda|Mercusys|KZ|AOC|MSI|Gigabyte|Razer|Hikvision|Dahua)\b/i)?.[1] || '';
     const validBrand = (value) => { const candidate = String(value || '').trim(); return candidate && !/^(aliexpress|sylva technologies|unknown|generic)$/i.test(candidate) ? candidate : ''; };
@@ -1159,21 +1160,24 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     const requestedStock = Number.parseInt(req.body?.stock, 10);
     const approvedStock = Number.isInteger(requestedStock) && requestedStock >= 0 ? requestedStock : 10;
 
+    const safePublicAttribute = (attribute) => attribute?.name && attribute?.value &&
+      !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name));
     const publicSpecifications = Object.fromEntries([
       ...(Array.isArray(record.productAttributes) ? record.productAttributes : []),
       ...(Array.isArray(aiDraft?.specifications) ? aiDraft.specifications : []),
     ]
-      .filter((attribute) => attribute?.name && attribute?.value)
+      .filter(safePublicAttribute)
       .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)]));
-    const keyFeatures = (Array.isArray(record.productAttributes) ? record.productAttributes : [])
-      .filter((attribute) => attribute?.name && attribute?.value)
-      .slice(0, 8)
-      .map((attribute) => String(attribute.name) + ': ' + String(attribute.value));
+    const sourceKeyFeatures = buildAliExpressKeyFeatures(record.productAttributes);
+    const aiKeyFeatures = Array.isArray(aiDraft?.keyFeatures) ? aiDraft.keyFeatures : [];
+    const keyFeatures = sourceKeyFeatures.length ? sourceKeyFeatures : aiKeyFeatures;
     const featureSummary = keyFeatures.join(' • ').slice(0, 300);
     const approvedKeyFeatures = Array.isArray(req.body?.keyFeatures) && req.body.keyFeatures.length
       ? req.body.keyFeatures.map((item) => String(item).trim()).filter(Boolean).slice(0, 8)
-      : (aiDraft?.keyFeatures?.length ? aiDraft.keyFeatures : keyFeatures);
-    const approvedShortDescription = String(req.body?.shortDescription || aiDraft?.shortDescription || featureSummary || title).trim().slice(0, 500);
+      : keyFeatures.slice(0, 8);
+    const approvedShortDescription = String(
+      req.body?.shortDescription || aiDraft?.shortDescription || featureSummary || sourceDescription.slice(0, 160)
+    ).trim().slice(0, 500);
     const seoTitle = String(req.body?.seoTitle ?? aiDraft?.seoTitle ?? title).trim().slice(0, 60);
     const seoMetaDescription = String(req.body?.seoMetaDescription ?? aiDraft?.seoMetaDescription ?? approvedShortDescription).trim().slice(0, 155);
     const marketingTags = (Array.isArray(req.body?.marketingTags) ? req.body.marketingTags : aiDraft?.marketingTags || []).map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12);
