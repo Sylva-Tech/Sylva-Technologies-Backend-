@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isBuyerPlatform, getFeedItemIds, normalizeAliExpressProduct } = require('../routes/aliexpressBuyerApiRoutes');
+const { isBuyerPlatform, getFeedItemIds, normalizeAliExpressProduct, getAliExpressSupplierProductId } = require('../routes/aliexpressBuyerApiRoutes');
 const { getDropshipApiConfig, buildTopProtocolRequest } = require('../services/aliexpressService');
 
 test('AliExpress buyer platform detection accepts buyerApp identifiers only', () => {
@@ -243,4 +243,27 @@ test('AliExpress title-derived specifications are limited to facts explicitly pr
   }, '1005009876543211', 'USD');
 
   assert.deepEqual(normalized.productAttributes, []);
+});
+
+
+test('published AliExpress refresh resolves supplier IDs from product metadata, SKU, or linked catalogue record', () => {
+  assert.equal(getAliExpressSupplierProductId({
+    specifications: { supplierProductId: '1005001234567890' },
+    sku: 'AE-1005000000000000',
+  }), '1005001234567890');
+
+  assert.equal(getAliExpressSupplierProductId({
+    specifications: {},
+    sku: 'AE-1005009876543210',
+  }), '1005009876543210');
+
+  assert.equal(getAliExpressSupplierProductId({
+    specifications: {},
+    sku: 'ALI-000002',
+  }, '1005001234567899'), '1005001234567899');
+
+  assert.equal(getAliExpressSupplierProductId({
+    specifications: {},
+    sku: 'ALI-000002',
+  }), '');
 });

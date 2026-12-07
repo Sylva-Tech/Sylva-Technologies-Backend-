@@ -1311,17 +1311,143 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
 });
 
 
-/* Refresh supplier identity on an already-published AliExpress product.
- * This updates source metadata only; price, stock, visibility and orders are untouched.
- */
+const getAliExpressSupplierProductId = (product, catalogueProductId = '') => {
+  const candidates = [
+    product?.specifications?.supplierProductId,
+    product?.sku,
+    catalogueProductId,
+  ];
+  for (const candidate of candidates) {
+    const value = String(candidate || '').replace(/^AE-/i, '').trim();
+    if (/^\d{1,30}$/.test(value)) return value;
+  }
+  return '';
+};
+
+const refreshPublishedAliExpressProduct = async (product, productId, accessToken) => {
+  const supplierCurrency = String(product.specifications?.supplierCurrency || 'USD').toUpperCase();
+  const payload = await callDropshipApi('aliexpress.ds.product.get', {
+    product_id: productId,
+    ship_to_country: 'KE',
+    target_currency: /^[A-Z]{3}$/.test(supplierCurrency) ? supplierCurrency : 'USD',
+    target_language: 'en_US',
+  }, accessToken);
+  const normalized = normalizeAliExpressProduct(payload, productId, supplierCurrency);
+  if (!normalized) {
+    const error = new Error('AliExpress did not return usable product details.');
+    error.code = 'ALIEXPRESS_PRODUCT_DETAILS_INVALID';
+    error.status = 502;
+    throw error;
+  }
+
+  const storeName = normalized.supplierStoreName || '';
+  const storeUrl = normalized.supplierStoreUrl || '';
+  const currentSpecifications = product.specifications?.toObject?.() || product.specifications || {};
+  const refreshedPublicSpecifications = Object.fromEntries(
+    (Array.isArray(normalized.productAttributes) ? normalized.productAttributes : [])
+      .filter((attribute) => attribute?.name && attribute?.value &&
+        !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name)))
+      .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)])
+  );
+  product.specifications = {
+    ...currentSpecifications,
+    ...refreshedPublicSpecifications,
+    supplier: 'AliExpress',
+    supplierProductId: productId,
+    supplierStoreName: storeName,
+    supplierStoreUrl: storeUrl,
+    shippingHandledBy: 'AliExpress',
+  };
+  const refreshedKeyFeatures = Array.isArray(normalized.keyFeatures) && normalized.keyFeatures.length
+    ? normalized.keyFeatures.slice(0, 8)
+    : buildAliExpressKeyFeatures(normalized.productAttributes);
+  const normalizeComparableText = (value) => stripAliExpressHtml(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const titleSignature = normalizeComparableText(product.name);
+  const existingFeatureValues = Array.isArray(product.keyFeatures) ? product.keyFeatures : [];
+  const hasMeaningfulExistingFeatures = existingFeatureValues.some((feature) => {
+    const signature = normalizeComparableText(feature);
+    return signature && signature !== titleSignature;
+  });
+  const replacedTitleOnlyFeatures = !hasMeaningfulExistingFeatures && refreshedKeyFeatures.length > 0;
+  if (replacedTitleOnlyFeatures) product.keyFeatures = refreshedKeyFeatures;
+
+  const refreshedDescription = sanitizeAliExpressDescription(normalized.sourcePayload?.rawDescription || '');
+  const existingShortDescriptionSignature = normalizeComparableText(product.shortDescription);
+  const refreshedShortDescription = refreshedKeyFeatures.join(' • ').slice(0, 300) ||
+    refreshedDescription.slice(0, 160);
+  const replacedTitleOnlyShortDescription =
+    (!existingShortDescriptionSignature || existingShortDescriptionSignature === titleSignature) &&
+    Boolean(refreshedShortDescription);
+  if (replacedTitleOnlyShortDescription) product.shortDescription = refreshedShortDescription;
+
+  const existingDescriptionSignature = normalizeComparableText(product.description);
+  const replacedTitleOnlyDescription =
+    (!existingDescriptionSignature || existingDescriptionSignature === titleSignature) &&
+    Boolean(refreshedDescription && normalizeComparableText(refreshedDescription) !== titleSignature);
+  if (replacedTitleOnlyDescription) product.description = refreshedDescription;
+
+  const refreshedManufacturerBrand = String(normalized.supplierBrand || '').trim();
+  if (refreshedManufacturerBrand && !/^(aliexpress|sylva technologies|unknown|generic)$/i.test(refreshedManufacturerBrand) &&
+      (!product.brand || /^(aliexpress|sylva technologies|unknown|generic)$/i.test(product.brand))) {
+    product.brand = refreshedManufacturerBrand.slice(0, 120);
+  }
+  await product.save();
+
+  await AliExpressCatalogProduct.updateOne(
+    { providerProductId: productId },
+    {
+      $set: {
+        supplierStoreName: storeName,
+        supplierStoreUrl: storeUrl,
+        supplierBrand: normalized.supplierBrand || '',
+        sellerId: normalized.sellerId || '',
+        productAttributes: normalized.productAttributes || [],
+        keyFeatures: normalized.keyFeatures || [],
+        sourcePayload: normalized.sourcePayload || {},
+        syncedAt: new Date(),
+      },
+    }
+  );
+
+  return {
+    productId: String(product._id),
+    name: product.name,
+    specificationCount: Object.keys(refreshedPublicSpecifications).length,
+    keyFeatureCount: refreshedKeyFeatures.length,
+    descriptionAvailable: Boolean(refreshedDescription),
+    updated: {
+      specifications: Object.keys(refreshedPublicSpecifications).length > 0,
+      keyFeatures: replacedTitleOnlyFeatures,
+      shortDescription: replacedTitleOnlyShortDescription,
+      description: replacedTitleOnlyDescription,
+      price: false,
+      stock: false,
+      visibility: false,
+      orders: false,
+    },
+  };
+};
+
+/* Single-product refresh remains available to other admin workflows. */
 router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly, limiter, async (req, res) => {
   try {
     const product = await Product.findOne({ _id: req.params.productId, source: 'aliexpress' });
     if (!product) return res.status(404).json({ success: false, code: 'ALIEXPRESS_PUBLISHED_PRODUCT_NOT_FOUND', message: 'Published AliExpress product not found.' });
 
-    const productId = String(product.specifications?.supplierProductId || product.sku || '').replace(/^AE-/i, '').trim();
-    if (!/^\\d{1,30}$/.test(productId)) {
-      return res.status(409).json({ success: false, code: 'ALIEXPRESS_PRODUCT_ID_MISSING', message: 'This product does not contain a valid AliExpress supplier product ID.' });
+    const linkedCatalogueRecord = await AliExpressCatalogProduct.findOne({
+      importedProduct: product._id,
+      status: { $in: ['approved', 'imported'] },
+    }).select('providerProductId').lean();
+    const productId = getAliExpressSupplierProductId(product, linkedCatalogueRecord?.providerProductId || '');
+    if (!productId) {
+      return res.status(409).json({
+        success: false,
+        code: 'ALIEXPRESS_PRODUCT_ID_MISSING',
+        message: 'No valid AliExpress product ID is linked to this listing. Re-sync or relink it in the AliExpress Supplier Centre.',
+      });
     }
 
     const connection = await AliExpressConnection.findOne({ provider: 'aliexpress' })
@@ -1331,123 +1457,132 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
     }
 
     const accessToken = await getUsableBuyerToken(connection);
-    const supplierCurrency = String(product.specifications?.supplierCurrency || 'USD').toUpperCase();
-    const payload = await callDropshipApi('aliexpress.ds.product.get', {
-      product_id: productId,
-      ship_to_country: 'KE',
-      target_currency: /^[A-Z]{3}$/.test(supplierCurrency) ? supplierCurrency : 'USD',
-      target_language: 'en_US',
-    }, accessToken);
-    const normalized = normalizeAliExpressProduct(payload, productId, supplierCurrency);
-    if (!normalized) return res.status(502).json({ success: false, code: 'ALIEXPRESS_PRODUCT_DETAILS_INVALID', message: 'AliExpress did not return usable supplier details.' });
-
-    const storeName = normalized.supplierStoreName || '';
-    const storeUrl = normalized.supplierStoreUrl || '';
-    const currentSpecifications = product.specifications?.toObject?.() || product.specifications || {};
-    const refreshedPublicSpecifications = Object.fromEntries(
-      (Array.isArray(normalized.productAttributes) ? normalized.productAttributes : [])
-        .filter((attribute) => attribute?.name && attribute?.value &&
-          !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name)))
-        .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)])
-    );
-    product.specifications = {
-      ...currentSpecifications,
-      ...refreshedPublicSpecifications,
-      supplier: 'AliExpress',
-      supplierProductId: productId,
-      supplierStoreName: storeName,
-      supplierStoreUrl: storeUrl,
-      shippingHandledBy: 'AliExpress',
-    };
-    const refreshedKeyFeatures = Array.isArray(normalized.keyFeatures) && normalized.keyFeatures.length
-      ? normalized.keyFeatures.slice(0, 8)
-      : buildAliExpressKeyFeatures(normalized.productAttributes);
-    const normalizeComparableText = (value) => stripAliExpressHtml(value)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim();
-    const titleSignature = normalizeComparableText(product.name);
-    const existingFeatureValues = Array.isArray(product.keyFeatures) ? product.keyFeatures : [];
-    const hasMeaningfulExistingFeatures = existingFeatureValues.some((feature) => {
-      const signature = normalizeComparableText(feature);
-      return signature && signature !== titleSignature;
-    });
-    const replacedTitleOnlyFeatures = !hasMeaningfulExistingFeatures && refreshedKeyFeatures.length > 0;
-    if (replacedTitleOnlyFeatures) product.keyFeatures = refreshedKeyFeatures;
-
-    const refreshedDescription = sanitizeAliExpressDescription(normalized.sourcePayload?.rawDescription || '');
-    const existingShortDescriptionSignature = normalizeComparableText(product.shortDescription);
-    const refreshedShortDescription = refreshedKeyFeatures.join(' • ').slice(0, 300) ||
-      refreshedDescription.slice(0, 160);
-    const replacedTitleOnlyShortDescription =
-      (!existingShortDescriptionSignature || existingShortDescriptionSignature === titleSignature) &&
-      Boolean(refreshedShortDescription);
-    if (replacedTitleOnlyShortDescription) product.shortDescription = refreshedShortDescription;
-
-    const existingDescriptionSignature = normalizeComparableText(product.description);
-    const replacedTitleOnlyDescription =
-      (!existingDescriptionSignature || existingDescriptionSignature === titleSignature) &&
-      Boolean(refreshedDescription && normalizeComparableText(refreshedDescription) !== titleSignature);
-    if (replacedTitleOnlyDescription) product.description = refreshedDescription;
-
-    const refreshedManufacturerBrand = String(normalized.supplierBrand || '').trim();
-    if (refreshedManufacturerBrand && !/^(aliexpress|sylva technologies|unknown|generic)$/i.test(refreshedManufacturerBrand) &&
-        (!product.brand || /^(aliexpress|sylva technologies|unknown|generic)$/i.test(product.brand))) {
-      product.brand = refreshedManufacturerBrand.slice(0, 120);
-    }
-    await product.save();
-
-    await AliExpressCatalogProduct.updateOne(
-      { providerProductId: productId },
-      {
-        $set: {
-          supplierStoreName: storeName,
-          supplierStoreUrl: storeUrl,
-          supplierBrand: normalized.supplierBrand || '',
-          sellerId: normalized.sellerId || '',
-          productAttributes: normalized.productAttributes || [],
-          keyFeatures: normalized.keyFeatures || [],
-          sourcePayload: normalized.sourcePayload || {},
-          syncedAt: new Date(),
-        },
-      }
-    );
-
+    const synced = await refreshPublishedAliExpressProduct(product, productId, accessToken);
     return res.json({
       success: true,
-      message: refreshedPublicSpecifications && Object.keys(refreshedPublicSpecifications).length
-        ? 'AliExpress product attributes, key features and available description details were refreshed. Price, stock, visibility and orders were not changed.'
-        : 'The AliExpress detail request succeeded, but the supplier did not return additional structured attributes or description text for this product. Price, stock and publication status were not changed.',
+      message: 'AliExpress product details refreshed. Price, stock, visibility and orders were not changed.',
       product: {
         _id: product._id,
         brand: product.brand,
-        supplierStoreName: storeName,
-        supplierStoreUrl: storeUrl,
+        supplierStoreName: product.specifications?.supplierStoreName || '',
         shippingHandledBy: 'AliExpress',
       },
-      synced: {
-        specificationCount: Object.keys(refreshedPublicSpecifications).length,
-        keyFeatureCount: refreshedKeyFeatures.length,
-        descriptionAvailable: Boolean(refreshedDescription),
-      },
-      updated: {
-        specifications: Object.keys(refreshedPublicSpecifications).length > 0,
-        keyFeatures: replacedTitleOnlyFeatures,
-        shortDescription: replacedTitleOnlyShortDescription,
-        description: replacedTitleOnlyDescription,
-        price: false,
-        stock: false,
-        visibility: false,
-        orders: false,
-      },
+      synced,
     });
   } catch (error) {
     console.error('[AliExpress published metadata refresh] failed:', error.message);
     const status = Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 502;
-    return res.status(status).json({ success: false, code: error.code || 'ALIEXPRESS_METADATA_REFRESH_FAILED', message: error.message || 'Unable to refresh AliExpress supplier details.' });
+    return res.status(status).json({
+      success: false,
+      code: error.code || 'ALIEXPRESS_METADATA_REFRESH_FAILED',
+      message: error.message || 'Unable to refresh AliExpress supplier details.',
+    });
   }
 });
 
+/* Bulk refresh is paged to keep each request short and supplier API usage controlled. */
+const bulkRefreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many AliExpress refresh requests. Try again later.' },
+});
+
+router.post('/catalog/refresh-published-metadata', protect, adminOnly, bulkRefreshLimiter, async (req, res) => {
+  try {
+    const offset = Math.max(0, Number.parseInt(req.body?.offset, 10) || 0);
+    const limit = Math.max(1, Math.min(5, Number.parseInt(req.body?.limit, 10) || 5));
+    const query = { source: 'aliexpress' };
+    const total = await Product.countDocuments(query);
+    const products = await Product.find(query)
+      .sort({ _id: 1 })
+      .skip(offset)
+      .limit(limit);
+
+    if (!products.length) {
+      return res.json({
+        success: true, total, processed: 0, refreshed: 0, failed: 0, skipped: 0,
+        nextOffset: offset, hasMore: false, results: [],
+      });
+    }
+
+    const productIds = products.map((product) => product._id);
+    const linkedRecords = await AliExpressCatalogProduct.find({
+      importedProduct: { $in: productIds },
+      status: { $in: ['approved', 'imported'] },
+    }).select('importedProduct providerProductId').lean();
+    const linkedIds = new Map(linkedRecords.map((record) => [
+      String(record.importedProduct),
+      String(record.providerProductId || ''),
+    ]));
+
+    const connection = await AliExpressConnection.findOne({ provider: 'aliexpress' })
+      .select('+accessTokenEncrypted +refreshTokenEncrypted');
+    if (!connection || connection.status !== 'connected' || !isBuyerPlatform(connection.accountPlatform)) {
+      return res.status(409).json({ success: false, code: 'ALIEXPRESS_BUYERAPP_REQUIRED', message: 'Connect the existing AliExpress buyerApp account before refreshing supplier details.' });
+    }
+    const accessToken = await getUsableBuyerToken(connection);
+
+    const results = [];
+    let refreshed = 0;
+    let failed = 0;
+    let skipped = 0;
+    for (const product of products) {
+      const supplierProductId = getAliExpressSupplierProductId(
+        product,
+        linkedIds.get(String(product._id)) || ''
+      );
+      if (!supplierProductId) {
+        skipped += 1;
+        results.push({
+          productId: String(product._id),
+          name: product.name,
+          status: 'skipped',
+          message: 'No valid AliExpress supplier ID is linked.',
+        });
+        continue;
+      }
+      try {
+        const synced = await refreshPublishedAliExpressProduct(product, supplierProductId, accessToken);
+        refreshed += 1;
+        results.push({ ...synced, status: 'refreshed' });
+      } catch (error) {
+        failed += 1;
+        results.push({
+          productId: String(product._id),
+          name: product.name,
+          status: 'failed',
+          code: error.code || 'ALIEXPRESS_METADATA_REFRESH_FAILED',
+          message: String(error.message || 'Supplier refresh failed.').slice(0, 180),
+        });
+      }
+    }
+
+    const processed = products.length;
+    const nextOffset = offset + processed;
+    return res.json({
+      success: true,
+      total,
+      processed,
+      refreshed,
+      failed,
+      skipped,
+      nextOffset,
+      hasMore: nextOffset < total,
+      results,
+      updated: { price: false, stock: false, visibility: false, orders: false },
+    });
+  } catch (error) {
+    console.error('[AliExpress bulk metadata refresh] failed:', error.message);
+    const status = Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 502;
+    return res.status(status).json({
+      success: false,
+      code: error.code || 'ALIEXPRESS_BULK_METADATA_REFRESH_FAILED',
+      message: error.message || 'Unable to refresh AliExpress product details.',
+    });
+  }
+});
 router.post('/catalog/review/:id/reject', protect, adminOnly, async (req, res) => {
   try {
     const reason = String(req.body?.reason || '').trim().slice(0, 1000);
@@ -1739,3 +1874,4 @@ module.exports.getFeedItemIds = getFeedItemIds;
 module.exports.normalizeAliExpressProduct = normalizeAliExpressProduct;
 module.exports.extractAliExpressProductAttributes = extractAliExpressProductAttributes;
 module.exports.getUsableBuyerToken = getUsableBuyerToken;
+module.exports.getAliExpressSupplierProductId = getAliExpressSupplierProductId;
