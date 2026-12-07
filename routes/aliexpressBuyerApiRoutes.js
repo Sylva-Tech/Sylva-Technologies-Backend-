@@ -617,6 +617,28 @@ const extractAliExpressDescriptionAttributes = (rawDescription) => {
   return rows;
 };
 
+const extractAliExpressDescriptionFeatures = (rawDescription) => {
+  const html = String(rawDescription || '');
+  const candidates = [];
+  const add = (value) => {
+    const feature = stripAliExpressHtml(value).replace(/^[\s•▪●*-]+/, '').trim();
+    if (!feature || feature.length < 8 || feature.length > 240) return;
+    if (/supplier|aliexpress|seller|shipping|freight|delivery|price|cost|currency|stock|warranty|return policy|contact|wholesale|purchase/i.test(feature)) return;
+    if (/^(?:features?|specifications?|description|package list|what(?:'|’)s in the box)\s*:?\s*$/i.test(feature)) return;
+    if (!candidates.some((item) => item.toLowerCase() === feature.toLowerCase())) candidates.push(feature);
+  };
+
+  for (const match of html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) add(match[1]);
+  if (!candidates.length) {
+    const plain = stripAliExpressHtml(html);
+    plain.split(/\n|[•▪●]/)
+      .map((line) => line.replace(/^\s*[-*]+\s*/, '').trim())
+      .filter((line) => line.length >= 8)
+      .forEach(add);
+  }
+  return candidates.slice(0, 8);
+};
+
 const extractAliExpressTitleAttributes = (titleValue) => {
   const title = String(titleValue || '');
   const rows = [];
@@ -808,6 +830,12 @@ const normalizeAliExpressProduct = (payload, productId, currency) => {
   const rawDescription = firstText(base.detail, base.mobile_detail, base.product_description, base.description, base.product_detail, result.detail, result.mobile_detail, result.product_description, result.description, result.detail_description, result.ae_item_detail?.description, result.ae_item_detail?.detail).slice(0, 12000);
   const targetSalePrice = supplierPrice == null ? null : Number((supplierPrice * 1.08).toFixed(2));
   const productAttributes = extractAliExpressProductAttributes(result);
+  const sourceDescriptionFeatures = extractAliExpressDescriptionFeatures(rawDescription);
+  const keyFeatureCandidates = [
+    ...sourceDescriptionFeatures,
+    ...buildAliExpressKeyFeatures(productAttributes),
+  ];
+  const keyFeatures = [...new Set(keyFeatureCandidates.map((feature) => String(feature).trim()).filter(Boolean))].slice(0, 8);
 
   return {
     providerProductId: id,
@@ -827,11 +855,13 @@ const normalizeAliExpressProduct = (payload, productId, currency) => {
     supplierStoreUrl,
     supplierBrand,
     productAttributes,
+    keyFeatures,
     sourcePayload: {
       productId: id,
       rawDescription,
       descriptionAvailable: Boolean(String(rawDescription || '').trim()),
       attributeCount: productAttributes.length,
+      keyFeatureCount: keyFeatures.length,
       skuCount: skuRows.length,
       categoryId: String(base.category_id || ''),
       imageCount: imageUrls.length,
