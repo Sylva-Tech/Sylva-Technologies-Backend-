@@ -189,3 +189,58 @@ test('AliExpress product normalization tolerates missing optional store metadata
   assert.equal(normalized.supplierStoreName, '');
   assert.equal(normalized.supplierBrand, '');
 });
+
+
+test('AliExpress product normalization imports documented ae_item_properties and detail HTML fields', () => {
+  const normalized = normalizeAliExpressProduct({
+    aliexpress_ds_product_get_response: {
+      result: {
+        ae_item_base_info_dto: {
+          product_id: '1005009876543210',
+          subject: 'Anbernic RG35XX H Hand-held Consoles For Playing Video Games 3.5-inch IPS 640*480 Screen Retro Game Player 3300 mAh 5000+ Games',
+          currency_code: 'USD',
+          detail: '<table><tr><td>Operating System</td><td>Linux</td></tr><tr><td>Controller</td><td>Hall-style joystick</td></tr></table><ul><li>Portable retro gaming system for play on the move</li><li>Horizontal handheld layout with dual analog controls</li></ul>',
+        },
+        ae_item_properties: [
+          { attr_name: 'Screen Size', attr_value: '3.5 inch' },
+          { attr_name: 'Screen Resolution', attr_value: '640 × 480' },
+          { attr_name: 'Battery Capacity', attr_value: '3300 mAh' },
+        ],
+        ae_item_sku_info_dtos: [{ offer_sale_price: '48.00', currency_code: 'USD' }],
+        ae_multimedia_info_dto: { image_urls: 'https://example.com/rg35xxh.png' },
+      },
+    },
+  }, '1005009876543210', 'USD');
+
+  const attributes = new Map(normalized.productAttributes.map((item) => [item.name.toLowerCase(), item.value]));
+  assert.equal(attributes.get('screen size'), '3.5 inch');
+  assert.equal(attributes.get('screen resolution'), '640 × 480');
+  assert.equal(attributes.get('battery capacity'), '3300 mAh');
+  assert.equal(attributes.get('operating system'), 'Linux');
+  assert.equal(attributes.get('controller'), 'Hall-style joystick');
+  assert.equal(attributes.get('model'), 'RG35XX H');
+  assert.equal(attributes.get('display type'), 'IPS');
+  assert.equal(attributes.get('preloaded games'), '5000+ games');
+  assert.equal(normalized.sourcePayload.descriptionAvailable, true);
+  assert.ok(normalized.sourcePayload.attributeCount >= 8);
+  assert.ok(normalized.keyFeatures.includes('Portable retro gaming system for play on the move'));
+  assert.ok(normalized.keyFeatures.includes('Horizontal handheld layout with dual analog controls'));
+});
+
+test('AliExpress title-derived specifications are limited to facts explicitly present in the supplier title', () => {
+  const normalized = normalizeAliExpressProduct({
+    aliexpress_ds_product_get_response: {
+      result: {
+        ae_item_base_info_dto: {
+          product_id: '1005009876543211',
+          subject: 'Generic Retro Handheld Player',
+          currency_code: 'USD',
+        },
+        ae_item_sku_info_dtos: [{ offer_sale_price: '20.00', currency_code: 'USD' }],
+        ae_multimedia_info_dto: { image_urls: 'https://example.com/generic.png' },
+      },
+    },
+  }, '1005009876543211', 'USD');
+
+  assert.deepEqual(normalized.productAttributes, []);
+});

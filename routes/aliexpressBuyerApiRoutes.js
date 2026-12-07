@@ -556,54 +556,198 @@ const getAliExpressSkuRows = (value) => {
 };
 
 
+const decodeAliExpressText = (value) => String(value ?? '')
+  .replace(/&nbsp;|&#160;/gi, ' ')
+  .replace(/&amp;/gi, '&')
+  .replace(/&quot;/gi, '"')
+  .replace(/&#39;|&apos;/gi, "'")
+  .replace(/&lt;/gi, '<')
+  .replace(/&gt;/gi, '>')
+  .replace(/&#(\d+);/g, (_, code) => {
+    const point = Number(code);
+    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : '';
+  });
+
+const stripAliExpressHtml = (value) => decodeAliExpressText(String(value || '')
+  .replace(/<(script|style|iframe|object|svg|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+  .replace(/<br\s*\/?>|<\/(?:p|li|div|tr|h[1-6])\s*>/gi, '\n')
+  .replace(/<\/(?:td|th)\s*>/gi, ' | ')
+  .replace(/<[^>]*>/g, ' '))
+  .replace(/\r/g, '')
+  .split('\n')
+  .map((line) => line.replace(/\s+/g, ' ').trim())
+  .filter(Boolean)
+  .join('\n')
+  .slice(0, 12000);
+
+const extractAliExpressDescriptionAttributes = (rawDescription) => {
+  const rows = [];
+  const html = String(rawDescription || '');
+  const addRow = (cells) => {
+    const label = stripAliExpressHtml(cells[0] || '').replace(/[：:]\s*$/, '').trim();
+    const value = stripAliExpressHtml(cells.slice(1).join(' ') || '').trim();
+    if (label && value) rows.push({ name: label, value });
+  };
+
+  // AliExpress detail HTML often exposes specification tables as <tr><td>name</td><td>value</td>.
+  for (const match of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [...match[1].matchAll(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)\s*>/gi)]
+      .map((cell) => cell[1]);
+    if (cells.length >= 2) addRow(cells);
+  }
+
+  // Also read clearly labelled facts from plain text and HTML paragraphs.
+  const plainText = stripAliExpressHtml(html);
+  const knownLabels = [
+    'Model Number', 'Model', 'Screen Size', 'Display Size', 'Display Type',
+    'Screen Type', 'Screen Resolution', 'Resolution', 'Battery Capacity',
+    'Battery', 'Processor', 'CPU', 'RAM', 'Memory', 'Storage', 'Operating System',
+    'Connectivity', 'Bluetooth Version', 'Bluetooth', 'Wi-Fi', 'Wireless',
+    'Refresh Rate', 'Camera', 'Material', 'Dimensions', 'Weight',
+    'Supported Formats', 'Game Count', 'Preloaded Games',
+  ];
+  const labelPattern = new RegExp('(?:^|\\n|[|•])\\s*(' + knownLabels.join('|') + ')\\s*[:：]\\s*', 'gi');
+  const matches = [...plainText.matchAll(labelPattern)];
+  matches.forEach((match, index) => {
+    const valueStart = match.index + match[0].length;
+    const valueEnd = matches[index + 1]?.index ?? plainText.length;
+    const value = plainText.slice(valueStart, valueEnd).replace(/^[\s|:：-]+|[\s|,;]+$/g, '').trim();
+    if (value) rows.push({ name: match[1], value });
+  });
+  return rows;
+};
+
+const extractAliExpressDescriptionFeatures = (rawDescription) => {
+  const html = String(rawDescription || '');
+  const candidates = [];
+  const add = (value) => {
+    const feature = stripAliExpressHtml(value).replace(/^[\s•▪●*-]+/, '').trim();
+    if (!feature || feature.length < 8 || feature.length > 240) return;
+    if (/supplier|aliexpress|seller|shipping|freight|delivery|price|cost|currency|stock|warranty|return policy|contact|wholesale|purchase/i.test(feature)) return;
+    if (/^(?:features?|specifications?|description|package list|what(?:'|’)s in the box)\s*:?\s*$/i.test(feature)) return;
+    if (!candidates.some((item) => item.toLowerCase() === feature.toLowerCase())) candidates.push(feature);
+  };
+
+  for (const match of html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) add(match[1]);
+  if (!candidates.length) {
+    const plain = stripAliExpressHtml(html);
+    plain.split(/\n|[•▪●]/)
+      .map((line) => line.replace(/^\s*[-*]+\s*/, '').trim())
+      .filter((line) => line.length >= 8 && !line.includes(' | '))
+      .forEach(add);
+  }
+  return candidates.slice(0, 8);
+};
+
+const extractAliExpressTitleAttributes = (titleValue) => {
+  const title = String(titleValue || '');
+  const rows = [];
+  const add = (name, value) => {
+    const cleanValue = String(value || '').replace(/\s+/g, ' ').trim();
+    if (cleanValue && !rows.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      rows.push({ name, value: cleanValue.slice(0, 240) });
+    }
+  };
+
+  const model = title.match(/\b(RG\d{2,}[A-Z0-9]*(?:\s+[A-Z])?)\b/i)?.[1];
+  if (model) add('Model', model.toUpperCase().replace(/\s+/g, ' '));
+
+  const screenSize = title.match(/\b(\d+(?:\.\d+)?)\s*[- ]?inch(?:es)?\b/i)?.[1];
+  if (screenSize) add('Screen Size', screenSize + ' inch');
+
+  const displayType = title.match(/\b(IPS|AMOLED|OLED|TFT|LCD)\b/i)?.[1];
+  if (displayType && screenSize) add('Display Type', displayType.toUpperCase());
+
+  const resolution = title.match(/\b(\d{3,4})\s*[*x×]\s*(\d{3,4})\b/i);
+  if (resolution) add('Screen Resolution', resolution[1] + ' × ' + resolution[2]);
+
+  const battery = title.match(/\b(\d{3,6})\s*mAh\b/i)?.[1];
+  if (battery) add('Battery Capacity', battery + ' mAh');
+
+  const games = title.match(/\b(\d[\d,]*\+?)\s*(?:pre[- ]?loaded\s*)?games?\b/i)?.[1];
+  if (games) add('Preloaded Games', games + ' games');
+
+  const bluetooth = title.match(/\bBluetooth\s+([\d.]+)\b/i)?.[1];
+  if (bluetooth) add('Bluetooth Version', bluetooth);
+
+  const microphones = title.match(/\b(\d+)\s*MICs?\b/i)?.[1];
+  if (microphones) add('Microphones', microphones);
+
+  const ram = title.match(/\b(\d{1,3})\s*GB\s*(?:RAM|memory)\b/i)?.[1];
+  if (ram) add('RAM', ram + ' GB');
+
+  const storage = title.match(/\b(\d+(?:\.\d+)?\s*(?:GB|TB))\s*(?:SSD|HDD|ROM|storage)\b/i)?.[1];
+  if (storage) add('Storage', storage.replace(/\s+/g, ' '));
+
+  const refreshRate = title.match(/\b(\d{2,3})\s*Hz\b/i)?.[1];
+  if (refreshRate) add('Refresh Rate', refreshRate + ' Hz');
+
+  const processor = title.match(/\b(Intel\s+Core\s+i[3579](?:\s+\d{1,2}(?:st|nd|rd|th)?\s+Gen)?|AMD\s+Ryzen\s+[3579]\s*\d{3,4}[A-Z]?)\b/i)?.[1];
+  if (processor) add('Processor', processor);
+
+  return rows;
+};
+
 const extractAliExpressProductAttributes = (productResult) => {
   const containers = [];
   const visited = new Set();
   const walk = (node, depth = 0) => {
-    if (!node || typeof node !== 'object' || depth > 8 || visited.has(node)) return;
+    if (!node || typeof node !== 'object' || depth > 10 || visited.has(node)) return;
     visited.add(node);
+    if (Array.isArray(node)) {
+      node.forEach((item) => walk(item, depth + 1));
+      return;
+    }
     for (const [key, value] of Object.entries(node)) {
-      if (/propert(?:y|ies)|attribute|specification|item_specific/i.test(key)) containers.push(value);
+      if (/ae_item_properties|item_properties|propert(?:y|ies)|attribute|specification|item_specific/i.test(key)) {
+        containers.push(value);
+      }
       if (value && typeof value === 'object') walk(value, depth + 1);
     }
   };
   walk(productResult);
 
   const ignored = /supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|properties|attributes|specifications|^items?$/i;
-  const clean = (value) => String(value ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const clean = (value) => stripAliExpressHtml(value).replace(/\s+/g, ' ').trim().slice(0, 240);
   const valueText = (value, depth = 0) => {
-    if (depth > 3 || value == null) return '';
+    if (depth > 4 || value == null) return '';
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return clean(value);
     if (Array.isArray(value)) return value.map((item) => valueText(item, depth + 1)).filter(Boolean).join(', ').slice(0, 240);
     if (typeof value === 'object') {
-      for (const key of ['display_value', 'value_name', 'attr_value', 'property_value', 'value', 'name', 'label']) {
+      for (const key of ['display_value', 'value_name', 'attr_value', 'attribute_value', 'property_value', 'value', 'name', 'label']) {
         if (value[key] != null) {
           const text = valueText(value[key], depth + 1);
           if (text) return text;
         }
       }
+      const start = value.attr_value_start ?? value.value_start;
+      const end = value.attr_value_end ?? value.value_end;
+      const unit = value.attr_value_unit ?? value.value_unit ?? '';
+      if (start != null && end != null) return clean(String(start) + '–' + String(end) + (unit ? ' ' + unit : ''));
     }
     return '';
   };
+
   const attributes = new Map();
   const add = (labelValue, rawValue) => {
     const label = clean(labelValue).replace(/[_-]+/g, ' ');
     const value = valueText(rawValue);
     if (!label || !value || label.length > 80 || ignored.test(label)) return;
-    const normalized = label.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalized = label.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     if (!normalized || attributes.has(normalized)) return;
     attributes.set(normalized, { name: label, value });
   };
   const parse = (node, depth = 0) => {
-    if (!node || typeof node !== 'object' || depth > 6) return;
+    if (!node || typeof node !== 'object' || depth > 8) return;
     if (Array.isArray(node)) {
       node.forEach((item) => parse(item, depth + 1));
       return;
     }
-    const label = node.attr_name || node.attribute_name || node.property_name || node.propertyName ||
-      node.attributeName || node.name || node.label || node.key;
-    const value = node.attr_value || node.attribute_value || node.property_value || node.propertyValue ||
-      node.attributeValue || node.display_value || node.value_name || node.value;
+    const label = node.attr_name || node.attrName || node.attribute_name || node.attributeName ||
+      node.property_name || node.propertyName || node.name || node.label || node.key;
+    const value = node.attr_value ?? node.attrValue ?? node.attribute_value ?? node.attributeValue ??
+      node.property_value ?? node.propertyValue ?? node.display_value ?? node.displayValue ??
+      node.value_name ?? node.valueName ?? node.value;
     if (label && value != null) add(label, value);
     for (const [key, child] of Object.entries(node)) {
       if (typeof child !== 'object' || child == null) continue;
@@ -615,7 +759,34 @@ const extractAliExpressProductAttributes = (productResult) => {
     }
   };
   containers.forEach((container) => parse(container));
+
+  const base = productResult?.ae_item_base_info_dto || {};
+  const rawDescription = base.detail || base.mobile_detail || base.product_description ||
+    productResult?.detail || productResult?.description || '';
+  const descriptionAttributes = extractAliExpressDescriptionAttributes(rawDescription);
+  const titleAttributes = extractAliExpressTitleAttributes(base.subject || productResult?.subject || '');
+  for (const item of [...descriptionAttributes, ...titleAttributes]) {
+    const normalized = String(item.name || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    if (item.name && item.value && normalized && !ignored.test(String(item.name)) && !attributes.has(normalized)) {
+      attributes.set(normalized, { name: String(item.name).slice(0, 80), value: String(item.value).slice(0, 240) });
+    }
+  }
   return [...attributes.values()].slice(0, 40);
+};
+
+const buildAliExpressKeyFeatures = (attributes) => (Array.isArray(attributes) ? attributes : [])
+  .filter((attribute) => attribute?.name && attribute?.value &&
+    !/supplier|seller|store|shipping|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider/i.test(String(attribute.name)))
+  .slice(0, 8)
+  .map((attribute) => String(attribute.name).trim() + ': ' + String(attribute.value).trim());
+
+const sanitizeAliExpressDescription = (value) => {
+  const privateLine = /supplier|aliexpress|seller\s+(?:id|name|url|store)|wholesale|purchase\s+price|cost\s+price|shipping\s+(?:fee|cost|handled)|freight|commission|profit\s+margin|markup|exchange\s+rate|tracking\s+(?:number|url)/i;
+  return stripAliExpressHtml(value)
+    .split('\n')
+    .filter((line) => line && !privateLine.test(line))
+    .join('\n')
+    .slice(0, 12000);
 };
 
 const normalizeAliExpressProduct = (payload, productId, currency) => {
@@ -656,9 +827,15 @@ const normalizeAliExpressProduct = (payload, productId, currency) => {
   const supplierStoreName = firstText(storeInfo.store_name, storeInfo.store_title, storeInfo.storeName, storeInfo.shop_name, storeInfo.shop_title, storeInfo.seller_name, storeInfo.name, result.store_name, base.store_name).slice(0, 200);
   const supplierStoreUrl = firstText(storeInfo.store_url, storeInfo.store_home_url, storeInfo.storeUrl, storeInfo.shop_url, storeInfo.url, result.store_url).slice(0, 2000);
   const supplierBrand = firstText(base.product_brand, base.brand, base.brand_name, base.product_brand_name, result.product_brand).slice(0, 120);
-  const rawDescription = firstText(base.product_description, base.description, base.detail, base.product_detail, result.product_description, result.description, result.detail, result.detail_description, result.ae_item_detail?.description, result.ae_item_detail?.detail).slice(0, 5000);
+  const rawDescription = firstText(base.detail, base.mobile_detail, base.product_description, base.description, base.product_detail, result.detail, result.mobile_detail, result.product_description, result.description, result.detail_description, result.ae_item_detail?.description, result.ae_item_detail?.detail).slice(0, 12000);
   const targetSalePrice = supplierPrice == null ? null : Number((supplierPrice * 1.08).toFixed(2));
   const productAttributes = extractAliExpressProductAttributes(result);
+  const sourceDescriptionFeatures = extractAliExpressDescriptionFeatures(rawDescription);
+  const keyFeatureCandidates = [
+    ...sourceDescriptionFeatures,
+    ...buildAliExpressKeyFeatures(productAttributes),
+  ];
+  const keyFeatures = [...new Set(keyFeatureCandidates.map((feature) => String(feature).trim()).filter(Boolean))].slice(0, 8);
 
   return {
     providerProductId: id,
@@ -678,9 +855,13 @@ const normalizeAliExpressProduct = (payload, productId, currency) => {
     supplierStoreUrl,
     supplierBrand,
     productAttributes,
+    keyFeatures,
     sourcePayload: {
       productId: id,
       rawDescription,
+      descriptionAvailable: Boolean(String(rawDescription || '').trim()),
+      attributeCount: productAttributes.length,
+      keyFeatureCount: keyFeatures.length,
       skuCount: skuRows.length,
       categoryId: String(base.category_id || ''),
       imageCount: imageUrls.length,
@@ -975,7 +1156,19 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     const title = String(req.body?.title || record.title || '').trim().slice(0, 500);
     if (title.length < 3) return res.status(400).json({ success: false, message: 'A product title is required.' });
     const aiDraft = record.aiContentDraft?.status === 'generated' ? record.aiContentDraft : null;
-    const description = String(req.body?.description || aiDraft?.description || title).trim().slice(0, 12000);
+    const sourceDescription = sanitizeAliExpressDescription(record.sourcePayload?.rawDescription || '');
+    const normalizeComparableText = (value) => stripAliExpressHtml(value)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    const titleSignature = normalizeComparableText(title);
+    const requestedDescription = String(req.body?.description || '').trim();
+    const draftDescription = String(aiDraft?.description || '').trim();
+    const preferredDescription = requestedDescription || draftDescription;
+    const descriptionCandidate = normalizeComparableText(preferredDescription) === titleSignature
+      ? sourceDescription
+      : preferredDescription || sourceDescription;
+    let description = String(descriptionCandidate || '').trim().slice(0, 12000);
     const requestedBrand = String(req.body?.brand || '').trim();
     const titleBrand = title.match(/^(HP|Lenovo|Dell|Samsung|Apple|Xiaomi|JBL|Sony|Anker|Baseus|Ugreen|Logitech|Asus|Acer|Huawei|Microsoft|Canon|Epson|D-Link|TP-Link|Netgear|Tenda|Mercusys|KZ|AOC|MSI|Gigabyte|Razer|Hikvision|Dahua)\b/i)?.[1] || '';
     const validBrand = (value) => { const candidate = String(value || '').trim(); return candidate && !/^(aliexpress|sylva technologies|unknown|generic)$/i.test(candidate) ? candidate : ''; };
@@ -1008,21 +1201,40 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
     const requestedStock = Number.parseInt(req.body?.stock, 10);
     const approvedStock = Number.isInteger(requestedStock) && requestedStock >= 0 ? requestedStock : 10;
 
+    const safePublicAttribute = (attribute) => attribute?.name && attribute?.value &&
+      !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name));
     const publicSpecifications = Object.fromEntries([
       ...(Array.isArray(record.productAttributes) ? record.productAttributes : []),
       ...(Array.isArray(aiDraft?.specifications) ? aiDraft.specifications : []),
     ]
-      .filter((attribute) => attribute?.name && attribute?.value)
+      .filter(safePublicAttribute)
       .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)]));
-    const keyFeatures = (Array.isArray(record.productAttributes) ? record.productAttributes : [])
-      .filter((attribute) => attribute?.name && attribute?.value)
-      .slice(0, 8)
-      .map((attribute) => String(attribute.name) + ': ' + String(attribute.value));
-    const featureSummary = keyFeatures.join(' • ').slice(0, 300);
-    const approvedKeyFeatures = Array.isArray(req.body?.keyFeatures) && req.body.keyFeatures.length
-      ? req.body.keyFeatures.map((item) => String(item).trim()).filter(Boolean).slice(0, 8)
-      : (aiDraft?.keyFeatures?.length ? aiDraft.keyFeatures : keyFeatures);
-    const approvedShortDescription = String(req.body?.shortDescription || aiDraft?.shortDescription || featureSummary || title).trim().slice(0, 500);
+    const sourceKeyFeatures = (Array.isArray(record.keyFeatures) && record.keyFeatures.length
+      ? record.keyFeatures
+      : buildAliExpressKeyFeatures(record.productAttributes))
+      .filter((feature) => typeof feature === 'string' && feature.trim() &&
+        normalizeComparableText(feature) !== titleSignature)
+      .slice(0, 8);
+    const aiKeyFeatures = (Array.isArray(aiDraft?.keyFeatures) ? aiDraft.keyFeatures : [])
+      .filter((feature) => typeof feature === 'string' && feature.trim() &&
+        normalizeComparableText(feature) !== titleSignature)
+      .slice(0, 8);
+    const keyFeatures = sourceKeyFeatures.length ? sourceKeyFeatures : aiKeyFeatures;
+    const requestedKeyFeatures = (Array.isArray(req.body?.keyFeatures) ? req.body.keyFeatures : [])
+      .map((item) => String(item || '').trim())
+      .filter((item) => item && normalizeComparableText(item) !== titleSignature)
+      .slice(0, 8);
+    const approvedKeyFeatures = requestedKeyFeatures.length ? requestedKeyFeatures : keyFeatures;
+    if (!description && approvedKeyFeatures.length) description = approvedKeyFeatures.join('\n').slice(0, 12000);
+    const featureSummary = approvedKeyFeatures.join(' • ').slice(0, 300);
+    const requestedShortDescription = String(req.body?.shortDescription || '').trim();
+    const draftShortDescription = String(aiDraft?.shortDescription || '').trim();
+    const shortDescriptionCandidate = requestedShortDescription || draftShortDescription;
+    const approvedShortDescription = String(
+      normalizeComparableText(shortDescriptionCandidate) === titleSignature
+        ? (featureSummary || sourceDescription.slice(0, 160))
+        : (shortDescriptionCandidate || featureSummary || sourceDescription.slice(0, 160))
+    ).trim().slice(0, 500);
     const seoTitle = String(req.body?.seoTitle ?? aiDraft?.seoTitle ?? title).trim().slice(0, 60);
     const seoMetaDescription = String(req.body?.seoMetaDescription ?? aiDraft?.seoMetaDescription ?? approvedShortDescription).trim().slice(0, 155);
     const marketingTags = (Array.isArray(req.body?.marketingTags) ? req.body.marketingTags : aiDraft?.marketingTags || []).map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12);
@@ -1134,7 +1346,8 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
     const currentSpecifications = product.specifications?.toObject?.() || product.specifications || {};
     const refreshedPublicSpecifications = Object.fromEntries(
       (Array.isArray(normalized.productAttributes) ? normalized.productAttributes : [])
-        .filter((attribute) => attribute?.name && attribute?.value)
+        .filter((attribute) => attribute?.name && attribute?.value &&
+          !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name)))
         .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)])
     );
     product.specifications = {
@@ -1146,13 +1359,37 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
       supplierStoreUrl: storeUrl,
       shippingHandledBy: 'AliExpress',
     };
-    if (!Array.isArray(product.keyFeatures) || !product.keyFeatures.length) {
-      product.keyFeatures = (normalized.productAttributes || []).slice(0, 8)
-        .map((attribute) => String(attribute.name) + ': ' + String(attribute.value));
-    }
-    if ((!product.shortDescription || product.shortDescription === product.name) && product.keyFeatures.length) {
-      product.shortDescription = product.keyFeatures.join(' • ').slice(0, 300);
-    }
+    const refreshedKeyFeatures = Array.isArray(normalized.keyFeatures) && normalized.keyFeatures.length
+      ? normalized.keyFeatures.slice(0, 8)
+      : buildAliExpressKeyFeatures(normalized.productAttributes);
+    const normalizeComparableText = (value) => stripAliExpressHtml(value)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    const titleSignature = normalizeComparableText(product.name);
+    const existingFeatureValues = Array.isArray(product.keyFeatures) ? product.keyFeatures : [];
+    const hasMeaningfulExistingFeatures = existingFeatureValues.some((feature) => {
+      const signature = normalizeComparableText(feature);
+      return signature && signature !== titleSignature;
+    });
+    const replacedTitleOnlyFeatures = !hasMeaningfulExistingFeatures && refreshedKeyFeatures.length > 0;
+    if (replacedTitleOnlyFeatures) product.keyFeatures = refreshedKeyFeatures;
+
+    const refreshedDescription = sanitizeAliExpressDescription(normalized.sourcePayload?.rawDescription || '');
+    const existingShortDescriptionSignature = normalizeComparableText(product.shortDescription);
+    const refreshedShortDescription = refreshedKeyFeatures.join(' • ').slice(0, 300) ||
+      refreshedDescription.slice(0, 160);
+    const replacedTitleOnlyShortDescription =
+      (!existingShortDescriptionSignature || existingShortDescriptionSignature === titleSignature) &&
+      Boolean(refreshedShortDescription);
+    if (replacedTitleOnlyShortDescription) product.shortDescription = refreshedShortDescription;
+
+    const existingDescriptionSignature = normalizeComparableText(product.description);
+    const replacedTitleOnlyDescription =
+      (!existingDescriptionSignature || existingDescriptionSignature === titleSignature) &&
+      Boolean(refreshedDescription && normalizeComparableText(refreshedDescription) !== titleSignature);
+    if (replacedTitleOnlyDescription) product.description = refreshedDescription;
+
     const refreshedManufacturerBrand = String(normalized.supplierBrand || '').trim();
     if (refreshedManufacturerBrand && !/^(aliexpress|sylva technologies|unknown|generic)$/i.test(refreshedManufacturerBrand) &&
         (!product.brand || /^(aliexpress|sylva technologies|unknown|generic)$/i.test(product.brand))) {
@@ -1162,16 +1399,47 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
 
     await AliExpressCatalogProduct.updateOne(
       { providerProductId: productId },
-      { $set: { supplierStoreName: storeName, supplierStoreUrl: storeUrl, supplierBrand: normalized.supplierBrand || '', sellerId: normalized.sellerId || '' } }
+      {
+        $set: {
+          supplierStoreName: storeName,
+          supplierStoreUrl: storeUrl,
+          supplierBrand: normalized.supplierBrand || '',
+          sellerId: normalized.sellerId || '',
+          productAttributes: normalized.productAttributes || [],
+          keyFeatures: normalized.keyFeatures || [],
+          sourcePayload: normalized.sourcePayload || {},
+          syncedAt: new Date(),
+        },
+      }
     );
 
     return res.json({
       success: true,
-      message: storeName
-        ? 'Supplier store details and available product specifications refreshed. Price, stock and publication status were not changed.'
-        : 'Supplier store or product specifications may be unavailable. Existing product pricing and stock were not changed.',
-      product: { _id: product._id, brand: product.brand, supplierStoreName: storeName, supplierStoreUrl: storeUrl, shippingHandledBy: 'AliExpress' },
-      updated: { price: false, stock: false, visibility: false, orders: false },
+      message: refreshedPublicSpecifications && Object.keys(refreshedPublicSpecifications).length
+        ? 'AliExpress product attributes, key features and available description details were refreshed. Price, stock, visibility and orders were not changed.'
+        : 'The AliExpress detail request succeeded, but the supplier did not return additional structured attributes or description text for this product. Price, stock and publication status were not changed.',
+      product: {
+        _id: product._id,
+        brand: product.brand,
+        supplierStoreName: storeName,
+        supplierStoreUrl: storeUrl,
+        shippingHandledBy: 'AliExpress',
+      },
+      synced: {
+        specificationCount: Object.keys(refreshedPublicSpecifications).length,
+        keyFeatureCount: refreshedKeyFeatures.length,
+        descriptionAvailable: Boolean(refreshedDescription),
+      },
+      updated: {
+        specifications: Object.keys(refreshedPublicSpecifications).length > 0,
+        keyFeatures: replacedTitleOnlyFeatures,
+        shortDescription: replacedTitleOnlyShortDescription,
+        description: replacedTitleOnlyDescription,
+        price: false,
+        stock: false,
+        visibility: false,
+        orders: false,
+      },
     });
   } catch (error) {
     console.error('[AliExpress published metadata refresh] failed:', error.message);
