@@ -1439,7 +1439,7 @@ router.post('/catalog/refresh-published-metadata/:productId', protect, adminOnly
 
     const linkedCatalogueRecord = await AliExpressCatalogProduct.findOne({
       importedProduct: product._id,
-      status: { $in: ['approved', 'imported'] },
+      status: mongoose.trusted({ $in: ['approved', 'imported'] }),
     }).select('providerProductId').lean();
     const productId = getAliExpressSupplierProductId(product, linkedCatalogueRecord?.providerProductId || '');
     if (!productId) {
@@ -1510,7 +1510,7 @@ router.post('/catalog/refresh-published-metadata', protect, adminOnly, bulkRefre
     const productIds = products.map((product) => product._id);
     const linkedRecords = await AliExpressCatalogProduct.find({
       importedProduct: { $in: productIds },
-      status: { $in: ['approved', 'imported'] },
+      status: mongoose.trusted({ $in: ['approved', 'imported'] }),
     }).select('importedProduct providerProductId').lean();
     const linkedIds = new Map(linkedRecords.map((record) => [
       String(record.importedProduct),
