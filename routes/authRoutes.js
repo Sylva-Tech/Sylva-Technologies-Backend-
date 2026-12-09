@@ -11,7 +11,7 @@ const sellerUpload = require('../middleware/sellerUpload');
 const uploadBufferToCloudinary = require('../utils/uploadToCloudinary');
 const cloudinary = require('../config/cloudinary');
 const { checkPinById } = require('../services/kraPinCheckerService');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, getJwtAuthFailure } = require('../middleware/authMiddleware');
 
 const {
   sendVerificationCodeAndLinkEmail,
@@ -1851,46 +1851,45 @@ router.post(
 router.get(
   '/me',
   async (req, res) => {
+    const authHeader = req.headers.authorization;
+
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({
+        success: false,
+        code: 'AUTHENTICATION_REQUIRED',
+        message: 'Authentication required. Please log in again.',
+      });
+    }
+
+    const token = authHeader.split(' ')[1];
+
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_MISSING',
+        message: 'Authentication token is missing.',
+      });
+    }
+
+    let decoded;
     try {
-      const authHeader =
-        req.headers.authorization;
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (error) {
+      const jwtFailure = getJwtAuthFailure(error);
+      return res.status(401).json({
+        success: false,
+        code: jwtFailure.code,
+        message: jwtFailure.message,
+      });
+    }
 
-      if (
-        !authHeader ||
-        !authHeader.startsWith('Bearer ')
-      ) {
-        return res.status(401).json({
-          success: false,
-          message:
-            'Authentication required. Please log in again.',
-        });
-      }
-
-      const token =
-        authHeader.split(' ')[1];
-
-      if (!token) {
-        return res.status(401).json({
-          success: false,
-          message:
-            'Authentication token is missing.',
-        });
-      }
-
-      const decoded =
-        jwt.verify(
-          token,
-          process.env.JWT_SECRET
-        );
-
-      const user =
-        await User.findById(
-          decoded.id
-        ).select('-password');
+    try {
+      const user = await User.findById(decoded.id).select('-password');
 
       if (!user || user.accountDeleted) {
         return res.status(401).json({
           success: false,
+          code: 'ACCOUNT_INACTIVE',
           message: 'This account is no longer active. Please log in with an active account.',
         });
       }
@@ -1900,15 +1899,11 @@ router.get(
         user: safeUser(user),
       });
     } catch (error) {
-      console.error(
-        'Fetch current user error:',
-        error
-      );
-
-      return res.status(401).json({
+      console.error('Fetch current user database error:', error.message);
+      return res.status(500).json({
         success: false,
-        message:
-          'Your session has expired or the token is invalid.',
+        code: 'AUTH_USER_LOOKUP_FAILED',
+        message: 'Unable to verify the current session right now.',
       });
     }
   }
