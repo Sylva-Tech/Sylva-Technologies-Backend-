@@ -6,7 +6,7 @@ on:
       - "Backend/**"
       - ".github/workflows/backend-validation.yml"
   push:
-    branches: [main]
+    branches: ['**']
     paths:
       - "Backend/**"
       - ".github/workflows/backend-validation.yml"
