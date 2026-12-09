@@ -23,6 +23,13 @@ const adminWalletRoutes = require('./routes/adminWalletRoutes');
 const sellerManagementRoutes = require('./routes/sellerManagementRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const shippingRoutes = require('./routes/shippingRoutes');
+const aliexpressRoutes = require('./routes/aliexpressRoutes');
+const aliexpressBuyerApiRoutes = require('./routes/aliexpressBuyerApiRoutes');
+const aliexpressOrderApiRoutes = require('./routes/aliexpressOrderApiRoutes');
+const aliexpressPaymentApiRoutes = require('./routes/aliexpressPaymentApiRoutes');
+const aliexpressSearchApiRoutes = require('./routes/aliexpressSearchApiRoutes');
+const aliexpressFulfillmentRoutes = require('./routes/aliexpressFulfillmentRoutes');
+const catalogueAIRoutes = require('./routes/catalogueAIRoutes');
 const {
   cloudflareOriginGuard,
   financialRateLimit,
@@ -417,6 +424,20 @@ app.use(
   '/api/notifications',
   notificationRoutes
 );
+
+app.use('/api/catalogue-ai', catalogueAIRoutes);
+
+app.use('/api/aliexpress', aliexpressBuyerApiRoutes);
+
+app.use('/api/aliexpress/orders', aliexpressOrderApiRoutes);
+
+app.use('/api/aliexpress/payment', aliexpressPaymentApiRoutes);
+
+app.use('/api/aliexpress/search', aliexpressSearchApiRoutes);
+
+app.use('/api/aliexpress', aliexpressRoutes);
+
+app.use('/api/aliexpress/fulfillment', aliexpressFulfillmentRoutes);
 
 /*
 |--------------------------------------------------------------------------
