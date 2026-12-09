@@ -1055,7 +1055,7 @@ router.post('/catalog/review/:id/generate-content', protect, adminOnly, async (r
   let record;
   try {
     record = await AliExpressCatalogProduct.findOneAndUpdate(
-      { _id: req.params.id, status: 'pending', 'aiContentDraft.status': { $ne: 'processing' } },
+      { _id: req.params.id, status: 'pending', 'aiContentDraft.status': mongoose.trusted({ $ne: 'processing' }) },
       { $set: { 'aiContentDraft.status': 'processing', 'aiContentDraft.processingAt': new Date(), 'aiContentDraft.lastError': '' } },
       { new: true }
     );
