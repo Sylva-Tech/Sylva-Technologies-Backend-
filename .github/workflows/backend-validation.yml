@@ -16,4 +16,4 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - run: npm test
+      - run: node --test test/*.test.js tests/*.test.js
