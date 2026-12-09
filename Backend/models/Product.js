@@ -62,8 +62,16 @@ const productSchema = new mongoose.Schema(
      */
     source: {
       type: String,
-      enum: ['manual', 'google_sheet', 'seller'],
+      enum: ['manual', 'google_sheet', 'seller', 'aliexpress'],
       default: 'manual',
+      index: true,
+    },
+
+    // Canonical ownership is independent of the ingestion channel.
+    origin: {
+      type: String,
+      enum: ['sylva_owned', 'seller_store', 'aliexpress'],
+      default: 'sylva_owned',
       index: true,
     },
 
