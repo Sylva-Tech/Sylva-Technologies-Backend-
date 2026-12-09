@@ -1052,25 +1052,47 @@ router.post('/catalog/ai/resume', protect, adminOnly, async (req, res) => {
 });
 
 router.post('/catalog/review/:id/generate-content', protect, adminOnly, async (req, res) => {
+  let record;
   try {
-    const record = await AliExpressCatalogProduct.findById(req.params.id);
-    if (!record) return res.status(404).json({ success: false, message: 'AliExpress catalogue item not found.' });
-    if (record.status !== 'pending') return res.status(409).json({ success: false, message: 'Only products awaiting admin review can receive a content draft.' });
+    record = await AliExpressCatalogProduct.findOneAndUpdate(
+      { _id: req.params.id, status: 'pending', 'aiContentDraft.status': mongoose.trusted({ $ne: 'processing' }) },
+      { $set: { 'aiContentDraft.status': 'processing', 'aiContentDraft.processingAt': new Date(), 'aiContentDraft.lastError': '' } },
+      { new: true }
+    );
+    if (!record) {
+      const exists = await AliExpressCatalogProduct.findById(req.params.id).select('status aiContentDraft.status').lean();
+      if (!exists) return res.status(404).json({ success: false, message: 'AliExpress catalogue item not found.' });
+      return res.status(409).json({ success: false, message: exists.status !== 'pending' ? 'Only products awaiting admin review can receive a content draft.' : 'Sylva AI is already generating content for this product.' });
+    }
     const generated = await generateAliExpressProductContent({
       title: record.title, supplierBrand: record.supplierBrand,
       categoryName: record.categoryName, productAttributes: record.productAttributes,
       rawDescription: record.sourcePayload?.rawDescription || '', productUrl: record.productUrl || '', targetField: 'all',
     });
     record.aiContentDraft = {
-      ...generated, attempts: Number(record.aiContentDraft?.attempts || 0),
+      ...generated, attempts: Number(record.aiContentDraft?.attempts || 0) + 1,
       lastError: '', nextAttemptAt: null, processingAt: null,
     };
     await record.save();
     return res.json({ success: true, draft: record.aiContentDraft });
   } catch (error) {
+    if (record?._id) {
+      try {
+        await AliExpressCatalogProduct.updateOne(
+          { _id: record._id, 'aiContentDraft.status': 'processing' },
+          { $set: {
+            'aiContentDraft.status': 'failed',
+            'aiContentDraft.processingAt': null,
+            'aiContentDraft.lastError': String(error.code || error.message || 'AI_CONTENT_FAILED').slice(0, 240),
+          } }
+        );
+      } catch (saveError) {
+        console.error('[Sylva AI content] could not persist failed generation state:', saveError.message);
+      }
+    }
     console.warn('[Sylva AI content] generation failed:', JSON.stringify({
       code: error.code || 'AI_CONTENT_FAILED', providerStatus: error.providerStatus || null,
-      providerCode: error.providerCode || '',
+      providerCode: error.providerCode || '', localFallbackCode: error.localFallbackCode || '',
     }));
     return res.status(Number(error.status) || (error.code === 'AI_CONTENT_NOT_CONFIGURED' ? 503 : 502)).json({
       success: false, code: error.code || 'AI_CONTENT_FAILED',
@@ -1203,9 +1225,11 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
 
     const safePublicAttribute = (attribute) => attribute?.name && attribute?.value &&
       !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name));
+    const requestedSpecifications = Array.isArray(req.body?.specifications) ? req.body.specifications : [];
     const publicSpecifications = Object.fromEntries([
       ...(Array.isArray(record.productAttributes) ? record.productAttributes : []),
       ...(Array.isArray(aiDraft?.specifications) ? aiDraft.specifications : []),
+      ...requestedSpecifications,
     ]
       .filter(safePublicAttribute)
       .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)]));
