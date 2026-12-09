@@ -1203,9 +1203,11 @@ router.post('/catalog/review/:id/approve', protect, adminOnly, async (req, res) 
 
     const safePublicAttribute = (attribute) => attribute?.name && attribute?.value &&
       !/supplier|aliexpress|seller|store|shipping|freight|delivery|price|cost|currency|stock|sku|product.?id|category|image|url|commission|profit|markup|source|provider|purchase|wholesale/i.test(String(attribute.name));
+    const requestedSpecifications = Array.isArray(req.body?.specifications) ? req.body.specifications : [];
     const publicSpecifications = Object.fromEntries([
       ...(Array.isArray(record.productAttributes) ? record.productAttributes : []),
       ...(Array.isArray(aiDraft?.specifications) ? aiDraft.specifications : []),
+      ...requestedSpecifications,
     ]
       .filter(safePublicAttribute)
       .map((attribute) => [String(attribute.name).slice(0, 80), String(attribute.value).slice(0, 240)]));
