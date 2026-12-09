@@ -15,7 +15,9 @@ async function processOneDraft() {
     { $set: { 'aiContentDraft.status': 'pending', 'aiContentDraft.processingAt': null, 'aiContentDraft.nextAttemptAt': now } }
   );
 
-  const product = await AliExpressCatalogProduct.findOneAndUpdate(
+  // Use the native collection for this atomic claim: Mongoose's global
+  // sanitizeFilter setting must not rewrite the worker's MongoDB operators.
+  const claim = await AliExpressCatalogProduct.collection.findOneAndUpdate(
     {
       status: 'pending',
       'aiContentDraft.status': { $in: ['pending', 'not_generated'] },
@@ -26,8 +28,11 @@ async function processOneDraft() {
       ],
     },
     { $set: { 'aiContentDraft.status': 'processing', 'aiContentDraft.processingAt': now, 'aiContentDraft.lastError': '' } },
-    { sort: { syncedAt: 1 }, new: true }
+    { sort: { syncedAt: 1 }, returnDocument: 'after' }
   );
+  const claimed = claim?.value || claim;
+  if (!claimed?._id) return false;
+  const product = await AliExpressCatalogProduct.findById(claimed._id);
   if (!product) return false;
 
   try {
