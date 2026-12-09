@@ -2,14 +2,8 @@ name: Backend validation
 
 on:
   pull_request:
-    paths:
-      - "Backend/**"
-      - ".github/workflows/backend-validation.yml"
   push:
     branches: ['**']
-    paths:
-      - "Backend/**"
-      - ".github/workflows/backend-validation.yml"
 
 jobs:
   test:
