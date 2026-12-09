@@ -11,7 +11,7 @@ const sellerUpload = require('../middleware/sellerUpload');
 const uploadBufferToCloudinary = require('../utils/uploadToCloudinary');
 const cloudinary = require('../config/cloudinary');
 const { checkPinById } = require('../services/kraPinCheckerService');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, getJwtAuthFailure } = require('../middleware/authMiddleware');
 
 const {
   sendVerificationCodeAndLinkEmail,
@@ -67,6 +67,97 @@ const getFrontendUrl = () => {
     'https://sylvatechnologies.co.ke'
   ).replace(/\/$/, '');
 };
+
+const GOOGLE_STATE_COOKIE = 'sylva_google_state';
+const GOOGLE_VERIFIER_COOKIE = 'sylva_google_verifier';
+const GOOGLE_NONCE_COOKIE = 'sylva_google_nonce';
+let googleSigningCertificates = null;
+let googleCertificatesExpiresAt = 0;
+
+const getGoogleRedirectUri = () => (
+  process.env.GOOGLE_REDIRECT_URI ||
+  'https://api.sylvatechnologies.co.ke/api/auth/google/callback'
+);
+
+const cookieValue = (req, name) => {
+  const cookieHeader = String(req.headers.cookie || '');
+  const item = cookieHeader.split(';').map((part) => part.trim()).find((part) => part.startsWith(name + '='));
+  if (!item) return '';
+  try { return decodeURIComponent(item.slice(name.length + 1)); } catch { return ''; }
+};
+
+const googleCookie = (name, value, maxAge = 600) =>
+  name + '=' + encodeURIComponent(value) + '; HttpOnly; Secure; SameSite=Lax; Path=/api/auth/google; Max-Age=' + maxAge;
+
+const clearGoogleOAuthCookies = (res) => {
+  const expire = (name) => name + '=; HttpOnly; Secure; SameSite=Lax; Path=/api/auth/google; Max-Age=0';
+  res.setHeader('Set-Cookie', [expire(GOOGLE_STATE_COOKIE), expire(GOOGLE_VERIFIER_COOKIE), expire(GOOGLE_NONCE_COOKIE)]);
+};
+
+const getGoogleSigningCertificates = async () => {
+  if (googleSigningCertificates && Date.now() < googleCertificatesExpiresAt) return googleSigningCertificates;
+  const response = await fetch('https://www.googleapis.com/oauth2/v3/certs');
+  if (!response.ok) throw new Error('Google signing certificates are temporarily unavailable.');
+  const certificates = await response.json();
+  const cacheControl = response.headers.get('cache-control') || '';
+  const maxAge = Number(cacheControl.match(/max-age=(\d+)/i)?.[1] || 3600);
+  googleSigningCertificates = certificates;
+  googleCertificatesExpiresAt = Date.now() + Math.max(60, Math.min(maxAge, 86400)) * 1000;
+  return certificates;
+};
+
+const verifyGoogleIdentityToken = async (idToken, expectedNonce) => {
+  const parts = String(idToken || '').split('.');
+  if (parts.length !== 3) throw new Error('Google returned an invalid identity token.');
+  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string') throw new Error('Google identity token uses an unsupported signature.');
+  let certificates = await getGoogleSigningCertificates();
+  let signingKey = Array.isArray(certificates.keys)
+    ? certificates.keys.find((key) => key.kid === header.kid && key.alg === 'RS256' && key.use === 'sig')
+    : null;
+  if (!signingKey) {
+    googleSigningCertificates = null;
+    certificates = await getGoogleSigningCertificates();
+    signingKey = Array.isArray(certificates.keys)
+      ? certificates.keys.find((key) => key.kid === header.kid && key.alg === 'RS256' && key.use === 'sig')
+      : null;
+  }
+  if (!signingKey) throw new Error('Google identity token signing key is not recognized.');
+
+  const signedPayload = Buffer.from(parts[0] + '.' + parts[1]);
+  const validSignature = crypto.verify(
+    'RSA-SHA256',
+    signedPayload,
+    crypto.createPublicKey({ key: signingKey, format: 'jwk' }),
+    Buffer.from(parts[2], 'base64url')
+  );
+  if (!validSignature) throw new Error('Google identity token signature is invalid.');
+
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const now = Math.floor(Date.now() / 1000);
+  const audienceMatches = claims.aud === clientId || (Array.isArray(claims.aud) && claims.aud.includes(clientId));
+  if (!audienceMatches ||
+      !['accounts.google.com', 'https://accounts.google.com'].includes(claims.iss) ||
+      !Number.isFinite(claims.exp) || claims.exp <= now ||
+      !Number.isFinite(claims.iat) || claims.iat > now + 60 ||
+      claims.nonce !== expectedNonce ||
+      claims.email_verified !== true ||
+      typeof claims.email !== 'string' ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(claims.email)) {
+    throw new Error('Google could not verify this sign-in. Please try again.');
+  }
+  return claims;
+};
+
+const googleLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many Google sign-in attempts. Please wait and try again.' },
+});
+
 
 /* ============================================================
  * HELPERS
@@ -135,7 +226,11 @@ const createJwt = (user) => {
     },
     secret,
     {
-      expiresIn: process.env.JWT_EXPIRES_IN || '7d',
+      // Administrator sessions are deliberately short-lived. Customer/seller
+      // sessions retain the configured lifetime for normal storefront use.
+      expiresIn: user.role === 'admin'
+        ? (process.env.ADMIN_JWT_EXPIRES_IN || '30m')
+        : (process.env.JWT_EXPIRES_IN || '7d'),
     }
   );
 };
@@ -161,7 +256,161 @@ const safeUser = (user) => {
   };
 };
 
-const AFRICAN_COUNTRY_CODES = new Set('DZ AO BJ BW BF BI CV CM CF TD KM CG CD CI DJ EG GQ ER SZ ET GA GM GH GN GW KE LS LR LY MG MW ML MR MU MA MZ NA NE NG RW ST SN SC SL SO ZA SS SD TZ TG TN UG ZM ZW'.split(' '));
+/* ============================================================
+ * GOOGLE OAUTH
+ * GET /api/auth/google
+ * GET /api/auth/google/callback
+ * POST /api/auth/google/exchange
+ * ============================================================ */
+
+router.get('/google', googleLoginLimiter, (req, res) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  if (!clientId || !clientSecret) {
+    return res.redirect(302, getFrontendUrl() + '/login?google_error=google_not_configured');
+  }
+
+  const state = crypto.randomBytes(32).toString('base64url');
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const verifier = crypto.randomBytes(48).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  res.setHeader('Set-Cookie', [
+    googleCookie(GOOGLE_STATE_COOKIE, state),
+    googleCookie(GOOGLE_VERIFIER_COOKIE, verifier),
+    googleCookie(GOOGLE_NONCE_COOKIE, nonce),
+  ]);
+
+  const authorizationUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  authorizationUrl.search = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getGoogleRedirectUri(),
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    nonce,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    prompt: 'select_account',
+  }).toString();
+  return res.redirect(302, authorizationUrl.toString());
+});
+
+router.get('/google/callback', googleLoginLimiter, async (req, res) => {
+  const fail = (reason = 'google_sign_in_failed') => {
+    clearGoogleOAuthCookies(res);
+    return res.redirect(302, getFrontendUrl() + '/login?google_error=' + encodeURIComponent(reason));
+  };
+
+  try {
+    if (req.query?.error) return fail('google_sign_in_cancelled');
+    const code = typeof req.query?.code === 'string' ? req.query.code : '';
+    const returnedState = typeof req.query?.state === 'string' ? req.query.state : '';
+    const expectedState = cookieValue(req, GOOGLE_STATE_COOKIE);
+    const verifier = cookieValue(req, GOOGLE_VERIFIER_COOKIE);
+    const nonce = cookieValue(req, GOOGLE_NONCE_COOKIE);
+    if (!code || !returnedState || !expectedState || !verifier || !nonce ||
+        returnedState.length !== expectedState.length ||
+        !crypto.timingSafeEqual(Buffer.from(returnedState), Buffer.from(expectedState))) {
+      return fail('google_state_invalid');
+    }
+
+    const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: process.env.GOOGLE_CLIENT_ID || '',
+        client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
+        redirect_uri: getGoogleRedirectUri(),
+        grant_type: 'authorization_code',
+        code_verifier: verifier,
+      }),
+    });
+    const tokenPayload = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokenPayload.id_token) {
+      console.error('Google token exchange rejected:', tokenPayload.error || tokenResponse.status);
+      return fail('google_token_exchange_failed');
+    }
+
+    const identity = await verifyGoogleIdentityToken(tokenPayload.id_token, nonce);
+    const email = normalizeEmail(identity.email);
+    let user = await User.findOne({ email });
+    if (user?.accountDeleted) return fail('account_unavailable');
+
+    if (!user) {
+      user = await User.create({
+        name: String(identity.name || identity.given_name || email.split('@')[0]).trim().slice(0, 100) || 'Sylva Customer',
+        email,
+        password: crypto.randomBytes(48).toString('base64url'),
+        role: 'customer',
+        sellerStatus: 'none',
+        accountStatus: 'active',
+        storeStatus: 'inactive',
+        isVerified: true,
+        verificationMethod: 'email',
+        profilePicture: typeof identity.picture === 'string' ? identity.picture.slice(0, 1000) : '',
+      });
+    } else {
+      if (['suspended', 'banned'].includes(user.accountStatus)) return fail('account_restricted');
+      let changed = false;
+      if (!user.isVerified) { user.isVerified = true; changed = true; }
+      if (!user.profilePicture && typeof identity.picture === 'string') {
+        user.profilePicture = identity.picture.slice(0, 1000);
+        changed = true;
+      }
+      if (changed) await user.save();
+    }
+
+    await VerificationToken.deleteMany({ purpose: 'google-login', expiresAt: { $lt: new Date() } });
+
+    const loginCode = crypto.randomBytes(32).toString('base64url');
+    await VerificationToken.create({
+      user: user._id,
+      purpose: 'google-login',
+      tokenHash: hashToken(loginCode),
+      expiresAt: new Date(Date.now() + 2 * 60 * 1000),
+      method: 'email',
+    });
+
+    clearGoogleOAuthCookies(res);
+    return res.redirect(302, getFrontendUrl() + '/login?google_code=' + encodeURIComponent(loginCode));
+  } catch (error) {
+    console.error('Google OAuth callback failed:', error.message);
+    return fail('google_sign_in_failed');
+  }
+});
+
+router.post('/google/exchange', googleLoginLimiter, async (req, res) => {
+  try {
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!/^[A-Za-z0-9_-]{40,100}$/.test(code)) {
+      return res.status(400).json({ success: false, message: 'Google sign-in session is invalid. Please try again.' });
+    }
+
+    const ticket = await VerificationToken.findOneAndDelete({
+      purpose: 'google-login',
+      tokenHash: hashToken(code),
+    });
+    if (!ticket || ticket.expiresAt <= new Date()) {
+      return res.status(401).json({ success: false, message: 'Google sign-in session has expired. Please sign in again.' });
+    }
+
+    const user = await User.findById(ticket.user);
+    if (!user || user.accountDeleted || !user.isVerified || ['suspended', 'banned'].includes(user.accountStatus)) {
+      return res.status(403).json({ success: false, message: 'This Sylva account cannot sign in at the moment.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Google sign-in successful.',
+      token: createJwt(user),
+      user: safeUser(user),
+    });
+  } catch (error) {
+    console.error('Google sign-in exchange failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Unable to complete Google sign-in. Please try again.' });
+  }
+});
 
 /* ============================================================
  * REGISTER
@@ -396,28 +645,6 @@ router.post(
       }
       if (!idFront || !idBack || !taxDocumentFile) {
         return res.status(400).json({ success: false, message: 'Upload the front and back of your ID and your country-issued tax document.' });
-<<<<<<< HEAD
-=======
-      }
-
-      // KRA and identity documents are reviewed manually by an administrator.
-      // Do not block seller registration on an external KRA API response.
-
-      const normalizedIdNumber = idNumber.replace(/\s+/g, '').toUpperCase();
-      const normalizedTaxIdentifier = taxIdentifier.replace(/\s+/g, '').toUpperCase();
-      const existingSellerIdentity = await User.findOne({
-        $or: [
-          { 'sellerProfile.idNumber': normalizedIdNumber },
-          { 'sellerProfile.taxIdentifier': normalizedTaxIdentifier },
-          ...(country === 'KE' ? [{ 'sellerProfile.kraPin': normalizedTaxIdentifier }] : []),
-        ],
-      }).select('_id sellerProfile.storeName sellerStatus');
-      if (existingSellerIdentity) {
-        return res.status(409).json({
-          success: false,
-          message: 'These ID or tax identification details are already associated with another seller application/store.',
-        });
->>>>>>> ea9c2fef04fd18b460cbcb05949c34ae5be45a1b
       }
 
       const existingUser = await User.findOne({ email });
@@ -463,13 +690,8 @@ router.post(
           storeEmail: email,
           storePhone: phone,
           mpesaPhone: phone,
-<<<<<<< HEAD
           kraPin: country === 'KE' ? taxIdentifier : '',
           taxIdentifier,
-=======
-          kraPin: country === 'KE' ? normalizedTaxIdentifier : '',
-          taxIdentifier: normalizedTaxIdentifier,
->>>>>>> ea9c2fef04fd18b460cbcb05949c34ae5be45a1b
           taxDocument: taxUpload.public_id,
           kraPinDocument: taxUpload.public_id,
           applicationDate: now,
@@ -682,7 +904,6 @@ router.post('/register', async (req, res) => {
       expiresAt: verificationExpiresAt,
       method: 'email',
     });
-
     /*
      * Store verification code.
      */
@@ -699,31 +920,26 @@ router.post('/register', async (req, res) => {
       `?token=${encodeURIComponent(rawVerificationToken)}` +
       `&email=${encodeURIComponent(normalizedEmail)}`;
 
-    try {
-      await sendVerificationCodeAndLinkEmail({
-        to: normalizedEmail,
-        name: user.name,
-        otp: verificationCode,
-        verifyLink,
-        expiresInMinutes: 24 * 60,
+    const verificationEmailResult = await sendVerificationCodeAndLinkEmail({
+      to: normalizedEmail,
+      name: user.name,
+      otp: verificationCode,
+      verifyLink,
+      expiresInMinutes: 24 * 60,
+    });
+    if (!verificationEmailResult?.success) {
+      return res.status(503).json({
+        success: false,
+        emailSent: false,
+        message: 'Your account was created, but the verification email could not be delivered. Use Resend verification on this page before signing in.',
       });
-    } catch (emailError) {
-      console.error(
-        'Verification email error:',
-        emailError
-      );
     }
 
     return res.status(201).json({
-      message:
-        'Verification code and link have been sent to your email. Please check your inbox and verify your account before continuing.',
+      success: true,
+      message: 'Verification code and link have been sent to your email. Please check your inbox and verify your account before continuing.',
+      emailSent: true,
       user: safeUser(user),
-
-      /*
-       * Kept temporarily to preserve your existing
-       * registration response behavior.
-       */
-      verificationCode,
     });
   } catch (error) {
     console.error('Register error:', error);
@@ -954,6 +1170,15 @@ router.post('/login', loginLimiter, async (req, res) => {
       return res.status(401).json({
         message:
           'Invalid email or password.',
+      });
+    }
+
+    if (!user.isVerified) {
+      return res.status(403).json({
+        success: false,
+        requiresEmailVerification: true,
+        email: normalizedEmail,
+        message: 'Please verify your email address before signing in. You can request a new verification email below.',
       });
     }
 
@@ -1558,82 +1783,6 @@ router.post(
 );
 
 /* ============================================================
- * RESEND EMAIL VERIFICATION FOR THE SIGNED-IN ACCOUNT
- * POST /api/auth/resend-verification
- * ============================================================ */
-
-router.post('/resend-verification', async (req, res) => {
-  try {
-    const authHeader = req.headers.authorization || '';
-    if (!authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ success: false, message: 'Please sign in again to request verification.' });
-    }
-
-    let decoded;
-    try {
-      decoded = jwt.verify(authHeader.slice(7), process.env.JWT_SECRET);
-    } catch {
-      return res.status(401).json({ success: false, message: 'Your session has expired. Please sign in again.' });
-    }
-
-    const user = await User.findById(decoded.id);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'Account not found.' });
-    }
-    if (user.isVerified === true) {
-      return res.status(200).json({ success: true, alreadyVerified: true, message: 'This email address is already verified.' });
-    }
-
-    const rawVerificationToken = generateSecureToken();
-    const verificationCode = generateVerificationCode();
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-
-    await VerificationToken.deleteMany({ user: user._id, purpose: 'verification' });
-    await VerificationToken.deleteMany({ user: user._id, purpose: 'verification-code' });
-    await VerificationToken.create({
-      user: user._id,
-      purpose: 'verification',
-      tokenHash: hashToken(rawVerificationToken),
-      expiresAt,
-      method: 'email',
-    });
-    await VerificationToken.create({
-      user: user._id,
-      purpose: 'verification-code',
-      tokenHash: hashToken(verificationCode),
-      expiresAt,
-      method: 'email',
-    });
-
-    const verifyLink = `${getFrontendUrl()}/verify-email?token=${encodeURIComponent(rawVerificationToken)}&email=${encodeURIComponent(user.email)}`;
-    const result = await sendVerificationCodeAndLinkEmail({
-      to: user.email,
-      name: user.name,
-      otp: verificationCode,
-      verifyLink,
-      expiresInMinutes: 24 * 60,
-    });
-
-    if (!result || result.success === false) {
-      await VerificationToken.deleteMany({ user: user._id, purpose: 'verification' });
-      await VerificationToken.deleteMany({ user: user._id, purpose: 'verification-code' });
-      return res.status(503).json({
-        success: false,
-        message: result?.message || 'The verification email could not be sent. Please try again later.',
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: `A new verification email has been sent to ${user.email}. Open that email and click “Verify My Email”. The link expires in 24 hours.`,
-    });
-  } catch (error) {
-    console.error('Resend email verification error:', error.message);
-    return res.status(500).json({ success: false, message: 'Unable to send a verification email right now.' });
-  }
-});
-
-/* ============================================================
  * VERIFY EMAIL
  *
  * GET /api/auth/verify-email
@@ -1723,10 +1872,8 @@ router.get(
       });
 
       return res.status(200).json({
-        success: true,
-        verified: true,
-        message: 'Email verified successfully. Your account status is now Verified.',
-        user: safeUser(user),
+        message:
+          'Email verified successfully.',
       });
     } catch (error) {
       console.error(
@@ -1833,10 +1980,8 @@ router.post(
       });
 
       return res.status(200).json({
-        success: true,
-        verified: true,
-        message: 'Email verified successfully. Your account status is now Verified. Please log in to continue.',
-        user: safeUser(user),
+        message:
+          'Email verified successfully. Please log in to continue.',
       });
     } catch (error) {
       console.error(
@@ -1869,6 +2014,7 @@ router.get(
       ) {
         return res.status(401).json({
           success: false,
+          code: 'AUTHENTICATION_REQUIRED',
           message:
             'Authentication required. Please log in again.',
         });
@@ -1880,16 +2026,30 @@ router.get(
       if (!token) {
         return res.status(401).json({
           success: false,
+          code: 'TOKEN_MISSING',
           message:
             'Authentication token is missing.',
         });
       }
 
-      const decoded =
-        jwt.verify(
+      let decoded;
+      try {
+        decoded = jwt.verify(
           token,
           process.env.JWT_SECRET
         );
+      } catch (error) {
+        const jwtFailure = getJwtAuthFailure(error);
+        return res.status(401).json({
+          success: false,
+          code: jwtFailure.code,
+          message: jwtFailure.message,
+        });
+      }
+
+      if (!decoded) {
+        return;
+      }
 
       const user =
         await User.findById(
@@ -1899,6 +2059,7 @@ router.get(
       if (!user || user.accountDeleted) {
         return res.status(401).json({
           success: false,
+          code: 'ACCOUNT_INACTIVE',
           message: 'This account is no longer active. Please log in with an active account.',
         });
       }
@@ -1909,14 +2070,14 @@ router.get(
       });
     } catch (error) {
       console.error(
-        'Fetch current user error:',
-        error
+        'Fetch current user database error:',
+        error.message
       );
 
-      return res.status(401).json({
+      return res.status(500).json({
         success: false,
-        message:
-          'Your session has expired or the token is invalid.',
+        code: 'AUTH_USER_LOOKUP_FAILED',
+        message: 'Unable to verify the current session right now.',
       });
     }
   }

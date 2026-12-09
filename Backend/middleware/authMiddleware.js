@@ -1,6 +1,27 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
+const getJwtAuthFailure = (error) => {
+  if (error?.name === 'TokenExpiredError') {
+    return {
+      code: 'SESSION_EXPIRED',
+      message: 'Session expired. Please sign in again.',
+    };
+  }
+
+  if (error?.name === 'NotBeforeError') {
+    return {
+      code: 'TOKEN_NOT_ACTIVE',
+      message: 'The authentication token is not active yet. Please sign in again.',
+    };
+  }
+
+  return {
+    code: 'TOKEN_INVALID',
+    message: 'Invalid authentication token. Please sign in again.',
+  };
+};
+
 /*
  * Protect authenticated routes.
  *
@@ -15,6 +36,7 @@ const protect = async (req, res, next) => {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({
       success: false,
+      code: 'AUTHENTICATION_REQUIRED',
       message: 'Authentication required. Please log in again.',
     });
   }
@@ -25,6 +47,7 @@ const protect = async (req, res, next) => {
     if (!token) {
       return res.status(401).json({
         success: false,
+        code: 'TOKEN_MISSING',
         message: 'Authentication token is missing.',
       });
     }
@@ -39,6 +62,7 @@ const protect = async (req, res, next) => {
     if (!user || user.accountDeleted) {
       return res.status(401).json({
         success: false,
+        code: 'ACCOUNT_INACTIVE',
         message: 'This account is no longer active. Please contact support if you believe this is an error.',
       });
     }
@@ -47,12 +71,12 @@ const protect = async (req, res, next) => {
 
     next();
   } catch (error) {
-    console.error('Authentication error:', error.message);
+    const jwtFailure = getJwtAuthFailure(error);
 
     return res.status(401).json({
       success: false,
-      message:
-        'Your session has expired or the token is invalid.',
+      code: jwtFailure.code,
+      message: jwtFailure.message,
     });
   }
 };
@@ -61,6 +85,12 @@ const protect = async (req, res, next) => {
  * Require administrator privileges.
  */
 const adminOnly = (req, res, next) => {
+  // Administrative responses must never be cached by shared browsers or
+  // indexed by crawlers. Authorization still depends on the database user role.
+  res.set('Cache-Control', 'no-store, private');
+  res.set('Pragma', 'no-cache');
+  res.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+
   if (req.user && req.user.role === 'admin') {
     return next();
   }
@@ -319,4 +349,5 @@ module.exports = {
   requireVerified,
   approvedSellerOnly,
   sellerOrAdmin,
+  getJwtAuthFailure,
 };
