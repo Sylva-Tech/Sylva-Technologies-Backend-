@@ -12,7 +12,6 @@ function buildProductResearchQuery(product = {}) {
     .map((item) => clean(item?.value, 80))
     .filter(Boolean)
     .join(' ');
-  const identity = [brand, title, attributes].filter(Boolean).join(' ').slice(0, 500);
   if (title.length < 3) throw Object.assign(new Error('A product title is required for web research.'), { code: 'SYLVA_AI_RESEARCH_MISSING_PRODUCT', retryable: false });
   return '"' + title + '"' + (brand ? ' ' + brand : '') + ' official specifications manufacturer product details ' + attributes;
 }
@@ -58,6 +57,7 @@ async function researchProductOnWeb(product = {}) {
     throw Object.assign(new Error('Product web research returned an invalid response.'), { code: 'SYLVA_AI_RESEARCH_INVALID_RESPONSE', status: 502, retryable: true });
   }
   const results = Array.isArray(payload?.results) ? payload.results : [];
+  const brandToken = brand.toLowerCase().replace(/[^a-z0-9]/g, '');
   const sources = results.map((item) => {
     let url;
     try {
@@ -72,10 +72,11 @@ async function researchProductOnWeb(product = {}) {
       url: url.toString().slice(0, 2000),
       domain: url.hostname.toLowerCase(),
       score: Number.isFinite(Number(item?.score)) ? Number(item.score) : 0,
+      officialBrandDomain: Boolean(brandToken && url.hostname.toLowerCase().replace(/[^a-z0-9]/g, '').includes(brandToken)),
       content,
     };
   }).filter(Boolean)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => (Number(b.officialBrandDomain) * 2 + b.score) - (Number(a.officialBrandDomain) * 2 + a.score))
     .slice(0, MAX_RESULTS);
   const researchText = sources.map((source, index) =>
     '[' + (index + 1) + '] ' + source.title + ' (' + source.domain + ')\\n' + source.content
