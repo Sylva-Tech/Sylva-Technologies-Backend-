@@ -146,3 +146,32 @@ Run `npm test` for the message/attachment encryption round-trip and tamper-detec
 - Seller identity status is marked verified only when an administrator approves the seller after reviewing the required ID-front, ID-back and tax-document uploads. This is manual review, not an automatic third-party identity-provider integration.
 - Do not switch PayPal to live mode until sandbox deposits, duplicate-capture attempts, payout reservation/rejection, and transaction history have been tested.
 
+## Sylva AI local Windows worker
+
+The repository also contains the production worker implementation and its shared AI service at the repository root. If you open this `Backend` folder in VS Code (as in `H:\\Documents\\Sylva Tech\\Sylva TechnologiesV\\Backend`), use the commands below from this folder. The npm script runs the root worker while keeping the worker's private environment file in this folder.
+
+1. Pull the latest `main` branch from the repository root.
+2. From this `Backend` folder, create the local worker environment file:
+
+```powershell
+Copy-Item .env.sylva-ai-worker.example .env.sylva-ai-worker
+notepad .env.sylva-ai-worker
+```
+
+3. Set `SYLVA_AI_REMOTE_WORKER_SECRET` to the exact same secret configured in Render. Add your Tavily key. Keep this file private; it is ignored by Git.
+4. Make sure Ollama is running locally and the model is installed:
+
+```powershell
+ollama pull qwen2.5:3b
+```
+
+5. Start the worker from this `Backend` folder:
+
+```powershell
+npm run worker:sylva-ai
+```
+
+The pre-start script installs the root application's dependencies, which the shared worker and AI service use. The worker connects to Ollama at `http://127.0.0.1:11434`; do not configure the Cloudflare Tunnel URL. Keep the PC awake, online, and Ollama running. Generated content remains a draft for admin review and is never auto-published.
+
+If you instead open the repository root in VS Code, use the root-level `npm run worker:sylva-ai` script and root-level `.env.sylva-ai-worker.example` template.
+
