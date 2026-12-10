@@ -38,6 +38,7 @@ const schema = new mongoose.Schema({
     suggestedCategory: { type: String, default: '', maxlength: 120 },
     shortDescription: { type: String, default: '', maxlength: 500 },
     description: { type: String, default: '', maxlength: 12000 },
+    fullDescription: { type: String, default: '', maxlength: 12000 },
     warnings: { type: [String], default: [] },
     suggestions: { type: [String], default: [] },
     missingSections: { type: [String], default: [] },
