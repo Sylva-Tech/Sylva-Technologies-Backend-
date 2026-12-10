@@ -57,6 +57,38 @@ const parseProviderText = (raw, provider) => {
   return raw.trim();
 };
 
+async function readOllamaStream(response) {
+  if (!response.body?.getReader) {
+    const payload = await response.json();
+    return { content: String(payload?.message?.content || ''), finalPayload: payload };
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  let finalPayload = null;
+  const consume = (line) => {
+    const value = line.trim();
+    if (!value) return;
+    let item;
+    try { item = JSON.parse(value); } catch { return; }
+    if (typeof item?.message?.content === 'string') content += item.message.content;
+    if (item?.done) finalPayload = item;
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() || '';
+    lines.forEach(consume);
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) consume(buffer);
+  if (!content && typeof finalPayload?.message?.content === 'string') content = finalPayload.message.content;
+  return { content, finalPayload };
+}
+
 async function requestOllama({ messages, format, options, timeout, model }) {
   const base = String(process.env.OLLAMA_BASE_URL || '').trim().replace(/\/$/, '');
   if (!base) throw makeError('Sylva AI Ollama endpoint is not configured.', 'SYLVA_AI_NOT_CONFIGURED', 503);
@@ -70,9 +102,14 @@ async function requestOllama({ messages, format, options, timeout, model }) {
       body: JSON.stringify({
         model: selectedModel,
         messages,
-        stream: false,
+        stream: true,
         ...(format ? { format } : {}),
-        options: options || {},
+        options: {
+          ...options,
+          num_ctx: Number(options?.num_ctx || process.env.SYLVA_AI_OLLAMA_NUM_CTX || 4096),
+          num_predict: Number(options?.num_predict || process.env.SYLVA_AI_OLLAMA_NUM_PREDICT || 1400),
+        },
+        keep_alive: process.env.OLLAMA_KEEP_ALIVE || '10m',
       }),
       signal: AbortSignal.timeout(timeout),
     });
@@ -85,14 +122,15 @@ async function requestOllama({ messages, format, options, timeout, model }) {
     );
   }
   if (!response.ok) throw await readProviderError(response, 'ollama');
-  let payload;
-  try { payload = await response.json(); } catch {
-    throw makeError('Sylva AI Ollama model returned an unreadable response.', 'SYLVA_AI_INVALID_RESPONSE', 502);
+  let streamed;
+  try { streamed = await readOllamaStream(response); } catch {
+    throw makeError('Sylva AI Ollama model returned an unreadable streaming response.', 'SYLVA_AI_INVALID_RESPONSE', 502);
   }
   return {
-    raw: parseProviderText(payload?.message?.content, 'ollama'),
+    raw: parseProviderText(streamed.content, 'ollama'),
     provider: 'ollama',
     model: selectedModel,
+    metrics: streamed.finalPayload || null,
   };
 }
 
