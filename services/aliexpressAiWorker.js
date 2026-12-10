@@ -66,7 +66,7 @@ async function processOneDraft() {
     product.aiContentDraft.lastError = String(error.code || error.message || 'AI_CONTENT_FAILED').slice(0, 240);
     product.aiContentDraft.nextAttemptAt = retryable ? new Date(Date.now() + retryDelayMs(attempts)) : null;
     await product.save();
-    console.warn('[Sylva AI worker] draft generation failed', { productId: String(product._id), code: error.code || 'AI_CONTENT_FAILED', errorName: error.name || 'Error', errorMessage: String(error.message || '').replace(/https?:\\/\\/\\S+/g, '[url]').slice(0, 180), providerStatus: Number(error.providerStatus || error.primaryStatus || 0) || null, localFallbackStatus: Number(error.localFallbackStatus || 0) || null, fallbackStatus: Number(error.fallbackStatus || 0) || null, retryable, nextAttemptAt: product.aiContentDraft.nextAttemptAt });
+    console.warn('[Sylva AI worker] draft generation failed', { productId: String(product._id), code: error.code || 'AI_CONTENT_FAILED', errorName: error.name || 'Error', errorMessage: String(error.message || '').slice(0, 180), providerStatus: Number(error.providerStatus || error.primaryStatus || 0) || null, localFallbackStatus: Number(error.localFallbackStatus || 0) || null, fallbackStatus: Number(error.fallbackStatus || 0) || null, retryable, nextAttemptAt: product.aiContentDraft.nextAttemptAt });
   }
   return true;
 }
