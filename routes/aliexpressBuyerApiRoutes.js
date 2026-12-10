@@ -1111,7 +1111,9 @@ router.get('/catalog/review-queue', protect, adminOnly, async (req, res) => {
   try {
     const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 50));
     const [products, counts] = await Promise.all([
-      AliExpressCatalogProduct.find({ status: 'pending' }).sort({ syncedAt: -1 }).limit(limit).lean(),
+      AliExpressCatalogProduct.find({ status: 'pending' })
+        .select('_id providerProductId title productUrl imageUrl imageUrls supplierPrice supplierOriginalPrice supplierCurrency targetSalePrice targetCurrency originalPrice discount categoryId sylvaCategoryId categoryMatchStatus categoryName supplierBrand aiContentDraft productAttributes keyFeatures latestVolume shippingDays status syncedAt importedProduct sourcePayload.rawDescription')
+        .sort({ syncedAt: -1 }).limit(limit).lean(),
       AliExpressCatalogProduct.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
     ]);
     const categories = await Category.find({ isActive: true }).select('_id name slug').sort({ name: 1 }).lean();
