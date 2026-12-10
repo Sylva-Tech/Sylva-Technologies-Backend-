@@ -11,7 +11,11 @@ const startServer = async () => {
     const mongoUri = process.env.MONGO_URI || process.env.MONGODB_URI;
     if (mongoUri) {
       await connectDB();
-      startAliExpressAIWorker();
+      if (String(process.env.SYLVA_AI_REMOTE_WORKER_SECRET || '').trim()) {
+        console.info('[Sylva AI worker] remote Windows worker mode enabled; Render worker polling is disabled.');
+      } else {
+        startAliExpressAIWorker();
+      }
     } else {
       console.warn('MONGO_URI/MONGODB_URI is not set. The API will start without MongoDB until the environment is configured.');
     }
