@@ -57,6 +57,38 @@ const parseProviderText = (raw, provider) => {
   return raw.trim();
 };
 
+async function readOllamaStream(response) {
+  if (!response.body?.getReader) {
+    const payload = await response.json();
+    return { content: String(payload?.message?.content || ''), finalPayload: payload };
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  let finalPayload = null;
+  const consume = (line) => {
+    const value = line.trim();
+    if (!value) return;
+    let item;
+    try { item = JSON.parse(value); } catch { return; }
+    if (typeof item?.message?.content === 'string') content += item.message.content;
+    if (item?.done) finalPayload = item;
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\\r?\\n/);
+    buffer = lines.pop() || '';
+    lines.forEach(consume);
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) consume(buffer);
+  if (!content && typeof finalPayload?.message?.content === 'string') content = finalPayload.message.content;
+  return { content, finalPayload };
+}
+
 async function requestOllama({ messages, format, options, timeout, model }) {
   const base = String(process.env.OLLAMA_BASE_URL || '').trim().replace(/\/$/, '');
   if (!base) throw makeError('Sylva AI Ollama endpoint is not configured.', 'SYLVA_AI_NOT_CONFIGURED', 503);
