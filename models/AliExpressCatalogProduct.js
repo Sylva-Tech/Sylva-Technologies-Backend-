@@ -70,5 +70,6 @@ const schema = new mongoose.Schema({
 }, { timestamps: true });
 
 schema.index({ status: 1, syncedAt: -1 });
+schema.index({ status: 1, 'aiContentDraft.status': 1, 'aiContentDraft.nextAttemptAt': 1, syncedAt: 1 });
 
 module.exports = mongoose.models.AliExpressCatalogProduct || mongoose.model('AliExpressCatalogProduct', schema);
