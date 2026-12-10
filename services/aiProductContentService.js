@@ -86,7 +86,7 @@ const validateContent=(v)=>{
 const generateAliExpressProductContent=async(product)=>{
   const webResearch = await researchProductOnWeb(product);
   const raw=Array.isArray(product.productAttributes)?product.productAttributes:Object.entries(product.specifications&&typeof product.specifications==='object'?product.specifications:{}).map(([name,value])=>({name,value}));
-  const attributes=raw.filter(x=>x?.name&&x?.value!==undefined&&x?.value!==null&&String(x.value).trim()&&!/supplier|aliexpress|shipping|delivery|exchange|markup|profit|wholesale|purchase|cost|price|url|store|seller|internal|source|raw|order|payment|wallet/i.test(String(x.name))).slice(0,40).map(x=>({name:String(x.name).slice(0,80),value:String(x.value).slice(0,240)}));
+  const attributes=raw.filter(x=>x?.name&&x?.value!==undefined&&x?.value!==null&&String(x.value).trim()&&!/supplier|aliexpress|shipping|delivery|exchange|markup|profit|wholesale|purchase|cost|price|url|store|seller|internal|source|raw|order|payment|wallet/i.test(String(x.name))).slice(0,24).map(x=>({name:String(x.name).slice(0,80),value:String(x.value).slice(0,240)}));
   const safeInput={
     targetField:['shortDescription','keyFeatures','description','seoTitle','seoMetaDescription','marketingTags','socialPromoCaption','suggestedCategory','all'].includes(product.targetField)?product.targetField:'all',
     productTitle:String(product.title||product.name||'').slice(0,500),
@@ -94,7 +94,7 @@ const generateAliExpressProductContent=async(product)=>{
     category:String(product.categoryName||product.category||'').slice(0,120),
     supplierDescription:String(product.rawDescription||'').replace(/https?:\/\/\S+/gi,'').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,'').split(/\r?\n/).filter(line=>!/supplier|aliexpress|wholesale|purchase price|cost price|shipping fee|freight|contact seller|seller id|store url|tracking/i.test(line)).join(' ').slice(0,2500),
     suppliedProductAttributes:attributes,
-    verifiedWebResearch: String(product.webResearch?.researchText || '').slice(0,12000),
+    verifiedWebResearch: String(product.webResearch?.researchText || '').slice(0,7000),
     webResearch: { query: webResearch.query, sources: webResearch.sources, excerpts: webResearch.researchText },
     existingCustomerFacingContent:{shortDescription:String(product.existingContent?.shortDescription||'').slice(0,500),keyFeatures:(Array.isArray(product.existingContent?.keyFeatures)?product.existingContent.keyFeatures:[]).slice(0,12).map(x=>String(x).slice(0,300)),description:String(product.existingContent?.description||'').slice(0,5000)},
   };
