@@ -56,7 +56,7 @@ async function processOneDraft() {
       processingAt: null,
     };
     await product.save();
-    console.info('[Sylva AI worker] generated catalogue draft', { productId: String(product._id), provider: generated.provider, model: generated.model });
+    console.info('[Sylva AI worker] generated catalogue draft', { productId: String(product._id), provider: generated.provider, model: generated.model, researchStatus: generated.researchStatus, researchSourceCount: Array.isArray(generated.researchSources) ? generated.researchSources.length : 0 });
   } catch (error) {
     const attempts = Number(product.aiContentDraft?.attempts || 0) + 1;
     const retryable = attempts < 5 && isRetryableProviderFailure(error);

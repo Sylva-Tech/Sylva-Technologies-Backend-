@@ -119,35 +119,40 @@ test('allows sparse source data without fabricated marketing tags or long copy',
   assert.deepEqual(result.marketingTags, []);
 });
 
-test('Sylva AI enrichment uses the configured Ollama model without external provider calls', async (t) => {
-  const previousUrl=process.env.OLLAMA_BASE_URL, previousModel=process.env.OLLAMA_MODEL, previousClientId=process.env.OLLAMA_ACCESS_CLIENT_ID, previousClientSecret=process.env.OLLAMA_ACCESS_CLIENT_SECRET, previousFetch=global.fetch;
-  t.after(()=>{if(previousUrl===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=previousUrl;if(previousModel===undefined)delete process.env.OLLAMA_MODEL;else process.env.OLLAMA_MODEL=previousModel;if(previousClientId===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_ID;else process.env.OLLAMA_ACCESS_CLIENT_ID=previousClientId;if(previousClientSecret===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;else process.env.OLLAMA_ACCESS_CLIENT_SECRET=previousClientSecret;global.fetch=previousFetch;});
+test('Sylva AI enrichment researches the web and uses the configured Ollama model', async (t) => {
+  const previousUrl=process.env.OLLAMA_BASE_URL, previousModel=process.env.OLLAMA_MODEL, previousClientId=process.env.OLLAMA_ACCESS_CLIENT_ID, previousClientSecret=process.env.OLLAMA_ACCESS_CLIENT_SECRET, previousTavilyKey=process.env.TAVILY_API_KEY, previousFetch=global.fetch;
+  t.after(()=>{if(previousUrl===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=previousUrl;if(previousModel===undefined)delete process.env.OLLAMA_MODEL;else process.env.OLLAMA_MODEL=previousModel;if(previousClientId===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_ID;else process.env.OLLAMA_ACCESS_CLIENT_ID=previousClientId;if(previousClientSecret===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;else process.env.OLLAMA_ACCESS_CLIENT_SECRET=previousClientSecret;if(previousTavilyKey===undefined)delete process.env.TAVILY_API_KEY;else process.env.TAVILY_API_KEY=previousTavilyKey;global.fetch=previousFetch;});
   process.env.OLLAMA_BASE_URL='http://private-model.internal:11434';
   process.env.OLLAMA_MODEL='qwen2.5:3b';
   process.env.OLLAMA_ACCESS_CLIENT_ID='test-client-id.access';
   process.env.OLLAMA_ACCESS_CLIENT_SECRET='test-client-secret';
+  process.env.TAVILY_API_KEY='test-tavily-key';
   const draft={verifiedBrand:'Example Brand',modelNumber:'',specifications:[{name:'Connectivity',value:'Wireless'}],researchSources:[],keyFeatures:['Wireless connectivity','Touch display','Activity tracking','Rechargeable design','Mobile notifications'],shortDescription:'A practical wearable with a touch display and activity tracking.',fullDescription:'<h3>Overview</h3><p>A wearable with a touch display and activity tracking features for everyday use.</p>',seoTitle:'Smart Wearable with Touch Display',seoMetaDescription:'Explore a smart wearable with a touch display, activity tracking and wireless connectivity.',marketingTags:['smart wearable','touch display','activity tracker','wireless device','wearable technology'],socialPromoCaption:'Keep everyday activity and notifications close with this practical wearable.',suggestedCategory:'Wearables',warnings:[],suggestions:[],missingSections:[]};
-  let requestUrl='',body,requestHeaders;
-  global.fetch=async(url,options)=>{requestUrl=String(url);body=JSON.parse(options.body);requestHeaders=options.headers;return {ok:true,json:async()=>({message:{content:JSON.stringify(draft)}})};};
+  let requestUrl='',body,requestHeaders,searchBody;
+  global.fetch=async(url,options)=>{if(String(url)==='https://api.tavily.com/search'){searchBody=JSON.parse(options.body);return {ok:true,json:async()=>({results:[{title:'Example Brand official product specifications',url:'https://example.com/products/smart-wearable',score:0.98,raw_content:'Example Brand smart wearable. Touch display and activity tracking. Wireless connectivity. These are the verified details for this product.'}]})};}requestUrl=String(url);body=JSON.parse(options.body);requestHeaders=options.headers;return {ok:true,json:async()=>({message:{content:JSON.stringify(draft)}})};};
   const result=await generateAliExpressProductContent({title:'Smart Wearable',supplierBrand:'Example Brand',categoryName:'Wearables',rawDescription:'Touch display and activity tracking.',productAttributes:[{name:'Connectivity',value:'Wireless'}]});
+  assert.equal(searchBody.max_results,8);
+  assert.match(searchBody.query,/Smart Wearable/);
   assert.equal(requestUrl,'http://private-model.internal:11434/api/chat');
   assert.equal(body.model,'qwen2.5:3b');
   assert.equal(requestHeaders['CF-Access-Client-Id'],'test-client-id.access');
   assert.equal(requestHeaders['CF-Access-Client-Secret'],'test-client-secret');
   assert.equal(result.provider,'sylva');
   assert.equal(result.model,'qwen2.5:3b');
-  assert.equal(result.researchStatus,'no_sources_found');
-  assert.equal(result.researchSources.length,0);
-  assert.ok(result.warnings.some(x=>x.includes('no live web research')));
+  assert.equal(result.researchStatus,'grounded');
+  assert.equal(result.researchSources.length,1);
+  assert.equal(result.researchSources[0].url,'https://example.com/products/smart-wearable');
+  assert.match(body.messages[1].content,/Example Brand official product specifications/);
 });
 
 test('rejects incomplete Cloudflare Access credentials before contacting Ollama', async (t) => {
-  const previousUrl=process.env.OLLAMA_BASE_URL, previousClientId=process.env.OLLAMA_ACCESS_CLIENT_ID, previousClientSecret=process.env.OLLAMA_ACCESS_CLIENT_SECRET, previousFetch=global.fetch;
-  t.after(()=>{if(previousUrl===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=previousUrl;if(previousClientId===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_ID;else process.env.OLLAMA_ACCESS_CLIENT_ID=previousClientId;if(previousClientSecret===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;else process.env.OLLAMA_ACCESS_CLIENT_SECRET=previousClientSecret;global.fetch=previousFetch;});
+  const previousUrl=process.env.OLLAMA_BASE_URL, previousClientId=process.env.OLLAMA_ACCESS_CLIENT_ID, previousClientSecret=process.env.OLLAMA_ACCESS_CLIENT_SECRET, previousTavilyKey=process.env.TAVILY_API_KEY, previousFetch=global.fetch;
+  t.after(()=>{if(previousUrl===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=previousUrl;if(previousClientId===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_ID;else process.env.OLLAMA_ACCESS_CLIENT_ID=previousClientId;if(previousClientSecret===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;else process.env.OLLAMA_ACCESS_CLIENT_SECRET=previousClientSecret;if(previousTavilyKey===undefined)delete process.env.TAVILY_API_KEY;else process.env.TAVILY_API_KEY=previousTavilyKey;global.fetch=previousFetch;});
   process.env.OLLAMA_BASE_URL='https://ollama.example.test';
   process.env.OLLAMA_ACCESS_CLIENT_ID='test-client-id.access';
+  process.env.TAVILY_API_KEY='test-tavily-key';
   delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;
-  global.fetch=async()=>{throw new Error('fetch must not be called with incomplete credentials');};
+  global.fetch=async(url)=>{if(String(url)==='https://api.tavily.com/search')return {ok:true,json:async()=>({results:[]})};throw new Error('Ollama fetch must not be called with incomplete credentials');};
   await assert.rejects(
     generateAliExpressProductContent({title:'USB-C Hub',productAttributes:[{name:'Ports',value:'7'}]}),
     {code:'AI_CONTENT_NOT_CONFIGURED',status:503}
