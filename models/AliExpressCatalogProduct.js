@@ -43,6 +43,8 @@ const schema = new mongoose.Schema({
     suggestions: { type: [String], default: [] },
     missingSections: { type: [String], default: [] },
     model: { type: String, default: '', maxlength: 80 },
+    provider: { type: String, default: '', maxlength: 80 },
+    workerLeaseId: { type: String, default: '', maxlength: 80 },
     sourceHash: { type: String, default: '', maxlength: 64 },
     generatedAt: { type: Date, default: null },
     status: { type: String, enum: ['not_generated', 'pending', 'processing', 'generated', 'failed'], default: 'not_generated' },
