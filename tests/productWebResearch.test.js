@@ -48,6 +48,8 @@ test('returns real source URLs and bounded excerpts while ignoring malformed sea
         results: [
           { title: 'Official product page', url: 'https://manufacturer.example/product', score: 0.99, raw_content: 'Verified product specifications and official details. '.repeat(8) },
           { title: 'Unsafe URL', url: 'javascript:alert(1)', score: 1, raw_content: 'This must be ignored because the URL scheme is unsafe. '.repeat(4) },
+          { title: 'Independent review', url: 'https://review-site.example/review', score: 0.85, raw_content: 'Independent product review and additional verified specifications. '.repeat(5) },
+          { title: 'Duplicate domain', url: 'https://manufacturer.example/another-page', score: 0.8, raw_content: 'Duplicate domain should not crowd out independent sources. '.repeat(5) },
           { title: 'Empty content', url: 'https://example.com/empty', score: 0.8, raw_content: 'Too short' },
         ],
       }),
@@ -57,8 +59,9 @@ test('returns real source URLs and bounded excerpts while ignoring malformed sea
   assert.equal(request.url, 'https://api.tavily.com/search');
   assert.equal(request.body.api_key, 'test-key');
   assert.equal(result.researchStatus, 'grounded');
-  assert.equal(result.sourceCount, 1);
+  assert.equal(result.sourceCount, 2);
   assert.equal(result.sources[0].url, 'https://manufacturer.example/product');
+  assert.equal(result.sources[1].url, 'https://review-site.example/review');
   assert.match(result.researchText, /Verified product specifications/);
   assert.doesNotMatch(result.researchText, /Unsafe URL/);
 });
