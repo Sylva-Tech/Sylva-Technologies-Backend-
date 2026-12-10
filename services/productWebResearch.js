@@ -57,7 +57,9 @@ async function researchProductOnWeb(product = {}) {
     throw Object.assign(new Error('Product web research returned an invalid response.'), { code: 'SYLVA_AI_RESEARCH_INVALID_RESPONSE', status: 502, retryable: true });
   }
   const results = Array.isArray(payload?.results) ? payload.results : [];
+  const brand = clean(product.supplierBrand || product.brand, 100);
   const brandToken = brand.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const seenDomains = new Set();
   const sources = results.map((item) => {
     let url;
     try {
@@ -77,6 +79,12 @@ async function researchProductOnWeb(product = {}) {
     };
   }).filter(Boolean)
     .sort((a, b) => (Number(b.officialBrandDomain) * 2 + b.score) - (Number(a.officialBrandDomain) * 2 + a.score))
+    .filter((source) => {
+      // Prefer independent websites so one retailer or scraper cannot dominate the evidence.
+      if (seenDomains.has(source.domain)) return false;
+      seenDomains.add(source.domain);
+      return true;
+    })
     .slice(0, MAX_RESULTS);
   const researchText = sources.map((source, index) =>
     '[' + (index + 1) + '] ' + source.title + ' (' + source.domain + ')\\n' + source.content
