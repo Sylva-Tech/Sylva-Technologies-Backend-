@@ -1,7 +1,7 @@
 const SEARCH_ENDPOINT = 'https://api.tavily.com/search';
-const MAX_RESULTS = 8;
-const MAX_CONTENT_PER_SOURCE = 2200;
-const timeoutMs = () => Math.max(5000, Math.min(30000, Number(process.env.SYLVA_AI_WEB_SEARCH_TIMEOUT_MS) || 15000));
+const MAX_RESULTS = 5;
+const MAX_CONTENT_PER_SOURCE = 1400;
+const timeoutMs = () => Math.max(5000, Math.min(30000, Number(process.env.SYLVA_AI_WEB_SEARCH_TIMEOUT_MS) || 10000));
 const clean = (value, max = 500) => String(value || '').replace(/<[^>]*>/g, ' ').replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
 function buildProductResearchQuery(product = {}) {
@@ -88,7 +88,7 @@ async function researchProductOnWeb(product = {}) {
     .slice(0, MAX_RESULTS);
   const researchText = sources.map((source, index) =>
     '[' + (index + 1) + '] ' + source.title + ' (' + source.domain + ')\\n' + source.content
-  ).join('\\n\\n').slice(0, 12000);
+  ).join('\\n\\n').slice(0, 7000);
   return {
     query,
     researchStatus: sources.length ? 'grounded' : 'no_sources_found',
