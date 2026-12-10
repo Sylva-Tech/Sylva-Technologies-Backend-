@@ -73,7 +73,9 @@ const validateContent=(v)=>{
   const socialPromoCaption=v.socialPromoCaption.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim().slice(0,1000);
   const suggestedCategory=v.suggestedCategory.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim().slice(0,120);
   const privatePattern=/\b(?:aliexpress|supplier\s+(?:price|cost|id|url|currency|store)|exchange\s+rate|profit\s+margin|markup|wholesale\s+price|purchase\s+price)\b|(?:KSh|KES|USD|GBP|EUR|£|€|\$)\s?\d/i;
-  if(shortDescription.length<8||descriptionText.length<8||seoTitle.length<5||seoMetaDescription.length<8||!suggestedCategory||fieldValues.some(x=>labelOnly.test(String(x).trim()))||/^(?:<h3>\\s*(?:overview|features|specifications)\\s*<\\/h3>\\s*)+$/i.test(description)||[...keyFeatures,shortDescription,descriptionText,seoTitle,seoMetaDescription,socialPromoCaption,suggestedCategory,...marketingTags].some(x=>privatePattern.test(x))){
+  const labelOnly = /^(?:short\s+description|full\s+description|product\s+description|description|seo\s+title|seo\s+meta\s+description|meta\s+description|key\s+features|features|specifications|overview|marketing\s+tags|social\s+caption)\s*:?\s*$/i;
+  const fieldValues=[shortDescription,descriptionText,seoTitle,seoMetaDescription,socialPromoCaption,suggestedCategory,...keyFeatures,...specs.map(x=>x.value),...marketingTags];
+  if(shortDescription.length<8||descriptionText.length<8||seoTitle.length<5||seoMetaDescription.length<8||!suggestedCategory||fieldValues.some(x=>labelOnly.test(String(x).trim()))||/^(?:<h3>\s*(?:overview|features|specifications)\s*<\/h3>\s*)+$/i.test(description)||[...keyFeatures,shortDescription,descriptionText,seoTitle,seoMetaDescription,socialPromoCaption,suggestedCategory,...marketingTags].some(x=>privatePattern.test(x))){
     throw Object.assign(new Error('Sylva AI product content failed factual quality and privacy checks.'),{code:'AI_CONTENT_QUALITY_FAILED'});
   }
   return {verifiedBrand,modelNumber,specifications:specs,keyFeatures,shortDescription,description,fullDescription:description,seoTitle,seoMetaDescription,marketingTags,socialPromoCaption,suggestedCategory,
