@@ -83,7 +83,6 @@ const validateContent=(v)=>{
 };
 const generateAliExpressProductContent=async(product)=>{
   const webResearch = await researchProductOnWeb(product);
-  const enrichedProduct = { ...product, webResearch };
   const raw=Array.isArray(product.productAttributes)?product.productAttributes:Object.entries(product.specifications&&typeof product.specifications==='object'?product.specifications:{}).map(([name,value])=>({name,value}));
   const attributes=raw.filter(x=>x?.name&&x?.value!==undefined&&x?.value!==null&&String(x.value).trim()&&!/supplier|aliexpress|shipping|delivery|exchange|markup|profit|wholesale|purchase|cost|price|url|store|seller|internal|source|raw|order|payment|wallet/i.test(String(x.name))).slice(0,40).map(x=>({name:String(x.name).slice(0,80),value:String(x.value).slice(0,240)}));
   const safeInput={
