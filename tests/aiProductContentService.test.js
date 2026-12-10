@@ -131,7 +131,7 @@ test('Sylva AI enrichment researches the web and uses the configured Ollama mode
   let requestUrl='',body,requestHeaders,searchBody;
   global.fetch=async(url,options)=>{if(String(url)==='https://api.tavily.com/search'){searchBody=JSON.parse(options.body);return {ok:true,json:async()=>({results:[{title:'Example Brand official product specifications',url:'https://example.com/products/smart-wearable',score:0.98,raw_content:'Example Brand smart wearable. Touch display and activity tracking. Wireless connectivity. These are the verified details for this product.'}]})};}requestUrl=String(url);body=JSON.parse(options.body);requestHeaders=options.headers;return {ok:true,json:async()=>({message:{content:JSON.stringify(draft)}})};};
   const result=await generateAliExpressProductContent({title:'Smart Wearable',supplierBrand:'Example Brand',categoryName:'Wearables',rawDescription:'Touch display and activity tracking.',productAttributes:[{name:'Connectivity',value:'Wireless'}]});
-  assert.equal(searchBody.max_results,8);
+  assert.equal(searchBody.max_results,5);
   assert.match(searchBody.query,/Smart Wearable/);
   assert.equal(requestUrl,'http://private-model.internal:11434/api/chat');
   assert.equal(body.model,'qwen2.5:3b');
