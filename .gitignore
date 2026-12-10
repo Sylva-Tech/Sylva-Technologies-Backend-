@@ -33,3 +33,10 @@ backend-merge-backup/
 Sylva-conflict-review/
 all-merge-conflicts.txt
 CheckoutPage-paypal-review.patch
+
+# Local scan/sample images and identity-document-style files (never commit)
+id-front.jpg
+id-back.jpg
+kra-pin.pdf
+*.id-front.jpg
+*.id-back.jpg
