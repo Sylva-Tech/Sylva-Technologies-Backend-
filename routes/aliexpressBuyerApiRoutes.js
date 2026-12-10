@@ -1057,7 +1057,11 @@ router.post('/catalog/review/:id/generate-content', protect, adminOnly, async (r
     // worker owns generation so a slow/private model cannot leave the browser
     // waiting on a long-running request.
     const record = await AliExpressCatalogProduct.findOneAndUpdate(
-      { _id: req.params.id, status: 'pending', 'aiContentDraft.status': mongoose.trusted({ $ne: 'processing' }) },
+      {
+        _id: req.params.id,
+        status: 'pending',
+        'aiContentDraft.status': mongoose.trusted({ $in: ['not_generated', 'failed', 'generated'] }),
+      },
       { $set: {
         'aiContentDraft.status': 'pending',
         'aiContentDraft.processingAt': null,
@@ -1077,7 +1081,9 @@ router.post('/catalog/review/:id/generate-content', protect, adminOnly, async (r
         success: false,
         message: exists.status !== 'pending'
           ? 'Only products awaiting admin review can receive a content draft.'
-          : 'Sylva AI is already generating content for this product.',
+          : ['pending', 'processing'].includes(exists.aiContentDraft?.status)
+            ? 'This product already has an active Sylva AI queue job.'
+            : 'This product could not be queued. Refresh and try again.',
       });
     }
 
@@ -1111,7 +1117,7 @@ router.get('/catalog/review-queue', protect, adminOnly, async (req, res) => {
     const categoryUpdates = [];
     for (const product of products) {
       if (!product.sylvaCategoryId || product.categoryMatchStatus !== 'matched') {
-        const match = matchSylvaCategory(product.title, categories);
+        const match = matchSylvaCategory([product.title, product.aiContentDraft?.suggestedCategory].filter(Boolean).join(' '), categories);
         if (match) {
           product.sylvaCategoryId = String(match.category._id);
           product.categoryName = match.category.name;
