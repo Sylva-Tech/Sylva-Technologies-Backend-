@@ -20,11 +20,14 @@ test('Ollama requests stream NDJSON and aggregate content chunks', async () => {
   let requestBody;
   global.fetch = async (_url, options) => {
     requestBody = JSON.parse(options.body);
-    return new Response(
-      '{"message":{"content":"{\\\\"ok\\\\":"},"done":false}\\n' +
-      '{"message":{"content":"true}"},"done":true}\\n',
-      { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } }
-    );
+    const chunks = [
+      { message: { content: '{"ok":' }, done: false },
+      { message: { content: 'true}' }, done: true },
+    ].map((item) => JSON.stringify(item)).join('\n') + '\n';
+    return new Response(chunks, {
+      status: 200,
+      headers: { 'Content-Type': 'application/x-ndjson' },
+    });
   };
   try {
     const generated = await generateWithSylvaAI({
