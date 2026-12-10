@@ -102,9 +102,14 @@ async function requestOllama({ messages, format, options, timeout, model }) {
       body: JSON.stringify({
         model: selectedModel,
         messages,
-        stream: false,
+        stream: true,
         ...(format ? { format } : {}),
-        options: options || {},
+        options: {
+          ...options,
+          num_ctx: Number(options?.num_ctx || process.env.SYLVA_AI_OLLAMA_NUM_CTX || 4096),
+          num_predict: Number(options?.num_predict || process.env.SYLVA_AI_OLLAMA_NUM_PREDICT || 1400),
+        },
+        keep_alive: process.env.OLLAMA_KEEP_ALIVE || '10m',
       }),
       signal: AbortSignal.timeout(timeout),
     });
@@ -117,14 +122,15 @@ async function requestOllama({ messages, format, options, timeout, model }) {
     );
   }
   if (!response.ok) throw await readProviderError(response, 'ollama');
-  let payload;
-  try { payload = await response.json(); } catch {
-    throw makeError('Sylva AI Ollama model returned an unreadable response.', 'SYLVA_AI_INVALID_RESPONSE', 502);
+  let streamed;
+  try { streamed = await readOllamaStream(response); } catch {
+    throw makeError('Sylva AI Ollama model returned an unreadable streaming response.', 'SYLVA_AI_INVALID_RESPONSE', 502);
   }
   return {
-    raw: parseProviderText(payload?.message?.content, 'ollama'),
+    raw: parseProviderText(streamed.content, 'ollama'),
     provider: 'ollama',
     model: selectedModel,
+    metrics: streamed.finalPayload || null,
   };
 }
 
