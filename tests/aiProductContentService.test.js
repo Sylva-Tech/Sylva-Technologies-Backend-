@@ -119,7 +119,7 @@ test('allows sparse source data without fabricated marketing tags or long copy',
   assert.deepEqual(result.marketingTags, []);
 });
 
-test('Sylva AI enrichment uses the configured Ollama model without external provider calls', async (t) => {
+test('Sylva AI enrichment researches the web and uses the configured Ollama model', async (t) => {
   const previousUrl=process.env.OLLAMA_BASE_URL, previousModel=process.env.OLLAMA_MODEL, previousClientId=process.env.OLLAMA_ACCESS_CLIENT_ID, previousClientSecret=process.env.OLLAMA_ACCESS_CLIENT_SECRET, previousTavilyKey=process.env.TAVILY_API_KEY, previousFetch=global.fetch;
   t.after(()=>{if(previousUrl===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=previousUrl;if(previousModel===undefined)delete process.env.OLLAMA_MODEL;else process.env.OLLAMA_MODEL=previousModel;if(previousClientId===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_ID;else process.env.OLLAMA_ACCESS_CLIENT_ID=previousClientId;if(previousClientSecret===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;else process.env.OLLAMA_ACCESS_CLIENT_SECRET=previousClientSecret;if(previousTavilyKey===undefined)delete process.env.TAVILY_API_KEY;else process.env.TAVILY_API_KEY=previousTavilyKey;global.fetch=previousFetch;});
   process.env.OLLAMA_BASE_URL='http://private-model.internal:11434';
@@ -146,12 +146,13 @@ test('Sylva AI enrichment uses the configured Ollama model without external prov
 });
 
 test('rejects incomplete Cloudflare Access credentials before contacting Ollama', async (t) => {
-  const previousUrl=process.env.OLLAMA_BASE_URL, previousClientId=process.env.OLLAMA_ACCESS_CLIENT_ID, previousClientSecret=process.env.OLLAMA_ACCESS_CLIENT_SECRET, previousFetch=global.fetch;
-  t.after(()=>{if(previousUrl===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=previousUrl;if(previousClientId===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_ID;else process.env.OLLAMA_ACCESS_CLIENT_ID=previousClientId;if(previousClientSecret===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;else process.env.OLLAMA_ACCESS_CLIENT_SECRET=previousClientSecret;global.fetch=previousFetch;});
+  const previousUrl=process.env.OLLAMA_BASE_URL, previousClientId=process.env.OLLAMA_ACCESS_CLIENT_ID, previousClientSecret=process.env.OLLAMA_ACCESS_CLIENT_SECRET, previousTavilyKey=process.env.TAVILY_API_KEY, previousFetch=global.fetch;
+  t.after(()=>{if(previousUrl===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=previousUrl;if(previousClientId===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_ID;else process.env.OLLAMA_ACCESS_CLIENT_ID=previousClientId;if(previousClientSecret===undefined)delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;else process.env.OLLAMA_ACCESS_CLIENT_SECRET=previousClientSecret;if(previousTavilyKey===undefined)delete process.env.TAVILY_API_KEY;else process.env.TAVILY_API_KEY=previousTavilyKey;global.fetch=previousFetch;});
   process.env.OLLAMA_BASE_URL='https://ollama.example.test';
   process.env.OLLAMA_ACCESS_CLIENT_ID='test-client-id.access';
+  process.env.TAVILY_API_KEY='test-tavily-key';
   delete process.env.OLLAMA_ACCESS_CLIENT_SECRET;
-  global.fetch=async()=>{throw new Error('fetch must not be called with incomplete credentials');};
+  global.fetch=async(url)=>{if(String(url)==='https://api.tavily.com/search')return {ok:true,json:async()=>({results:[]})};throw new Error('Ollama fetch must not be called with incomplete credentials');};
   await assert.rejects(
     generateAliExpressProductContent({title:'USB-C Hub',productAttributes:[{name:'Ports',value:'7'}]}),
     {code:'AI_CONTENT_NOT_CONFIGURED',status:503}
