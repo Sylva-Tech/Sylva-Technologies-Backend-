@@ -107,6 +107,9 @@ const matchSylvaCategory = (title, categories) => {
     const name = normalizeCategoryText(category.name);
     if (!name) continue;
     let score = 0;
+    // An exact category phrase from the product title or AI's category suggestion
+    // is a strong match; token-only overlap remains a weaker signal.
+    if (text.includes(name)) score += 8;
     const nameTokens = name.split(' ').filter((token) => token.length > 2);
     for (const token of nameTokens) if (text.includes(token)) score += 2;
     for (const group of CATEGORY_HINTS) {
