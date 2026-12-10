@@ -30,6 +30,7 @@ const aliexpressPaymentApiRoutes = require('./routes/aliexpressPaymentApiRoutes'
 const aliexpressSearchApiRoutes = require('./routes/aliexpressSearchApiRoutes');
 const aliexpressFulfillmentRoutes = require('./routes/aliexpressFulfillmentRoutes');
 const catalogueAIRoutes = require('./routes/catalogueAIRoutes');
+const sylvaAIRemoteWorkerRoutes = require('./routes/sylvaAIRemoteWorkerRoutes');
 const {
   cloudflareOriginGuard,
   financialRateLimit,
@@ -426,6 +427,7 @@ app.use(
 );
 
 app.use('/api/catalogue-ai', catalogueAIRoutes);
+app.use('/api/internal/sylva-ai-worker', sylvaAIRemoteWorkerRoutes);
 
 app.use('/api/aliexpress', aliexpressBuyerApiRoutes);
 
