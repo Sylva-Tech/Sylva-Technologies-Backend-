@@ -8,7 +8,7 @@ const Product = require('../models/Product');
 const Category = require('../models/Category');
 const AliExpressCatalogSettings = require('../models/AliExpressCatalogSettings');
 const { getUsableBuyerToken } = require('../services/aliexpressTokenManager');
-const { generateAliExpressProductContent, hashSource } = require('../services/aiProductContentService');
+const { hashSource } = require('../services/aiProductContentService');
 
 const { sendSalesNotificationEmail } = require('../services/emailService');
 const { generateUniqueProductCode } = require('../services/productIdentityService');
@@ -1052,57 +1052,48 @@ router.post('/catalog/ai/resume', protect, adminOnly, async (req, res) => {
 });
 
 router.post('/catalog/review/:id/generate-content', protect, adminOnly, async (req, res) => {
-  let record;
   try {
-    record = await AliExpressCatalogProduct.findOneAndUpdate(
+    // Keep model inference out of the HTTP request lifecycle. The background
+    // worker owns generation so a slow/private model cannot leave the browser
+    // waiting on a long-running request.
+    const record = await AliExpressCatalogProduct.findOneAndUpdate(
       { _id: req.params.id, status: 'pending', 'aiContentDraft.status': mongoose.trusted({ $ne: 'processing' }) },
-      { $set: { 'aiContentDraft.status': 'processing', 'aiContentDraft.processingAt': new Date(), 'aiContentDraft.lastError': '' } },
-      { new: true }
+      { $set: {
+        'aiContentDraft.status': 'pending',
+        'aiContentDraft.processingAt': null,
+        'aiContentDraft.nextAttemptAt': null,
+        'aiContentDraft.lastError': '',
+        'aiContentDraft.attempts': 0,
+      } },
+      { returnDocument: 'after' }
     );
+
     if (!record) {
-      const exists = await AliExpressCatalogProduct.findById(req.params.id).select('status aiContentDraft.status').lean();
+      const exists = await AliExpressCatalogProduct.findById(req.params.id)
+        .select('status aiContentDraft.status')
+        .lean();
       if (!exists) return res.status(404).json({ success: false, message: 'AliExpress catalogue item not found.' });
-      return res.status(409).json({ success: false, message: exists.status !== 'pending' ? 'Only products awaiting admin review can receive a content draft.' : 'Sylva AI is already generating content for this product.' });
+      return res.status(409).json({
+        success: false,
+        message: exists.status !== 'pending'
+          ? 'Only products awaiting admin review can receive a content draft.'
+          : 'Sylva AI is already generating content for this product.',
+      });
     }
-    const generated = await generateAliExpressProductContent({
-      title: record.title, supplierBrand: record.supplierBrand,
-      categoryName: record.categoryName, productAttributes: record.productAttributes,
-      rawDescription: record.sourcePayload?.rawDescription || '', productUrl: record.productUrl || '', targetField: 'all',
+
+    console.info('[Sylva AI] admin queued product draft', { productId: String(record._id) });
+    return res.status(202).set('Cache-Control', 'no-store, private').json({
+      success: true,
+      queued: true,
+      status: 'pending',
+      message: 'Product content has been added to the Sylva AI writing queue.',
     });
-    record.aiContentDraft = {
-      ...generated, attempts: Number(record.aiContentDraft?.attempts || 0) + 1,
-      lastError: '', nextAttemptAt: null, processingAt: null,
-    };
-    await record.save();
-    return res.json({ success: true, draft: record.aiContentDraft });
   } catch (error) {
-    if (record?._id) {
-      try {
-        await AliExpressCatalogProduct.updateOne(
-          { _id: record._id, 'aiContentDraft.status': 'processing' },
-          { $set: {
-            'aiContentDraft.status': 'failed',
-            'aiContentDraft.processingAt': null,
-            'aiContentDraft.lastError': String(error.code || error.message || 'AI_CONTENT_FAILED').slice(0, 240),
-          } }
-        );
-      } catch (saveError) {
-        console.error('[Sylva AI content] could not persist failed generation state:', saveError.message);
-      }
-    }
-    console.warn('[Sylva AI content] generation failed:', JSON.stringify({
-      code: error.code || 'AI_CONTENT_FAILED', providerStatus: error.providerStatus || null,
-      providerCode: error.providerCode || '', localFallbackCode: error.localFallbackCode || '',
-    }));
-    return res.status(Number(error.status) || (error.code === 'AI_CONTENT_NOT_CONFIGURED' ? 503 : 502)).json({
-      success: false, code: error.code || 'AI_CONTENT_FAILED',
-      message: error.code === 'AI_CONTENT_NOT_CONFIGURED'
-        ? 'Sylva AI is not configured. Set OLLAMA_BASE_URL to the private model endpoint.'
-        : error.code === 'AI_CONTENT_QUOTA_EXHAUSTED' || error.code === 'AI_CONTENT_PROVIDER_PAUSED'
-          ? 'Sylva AI product enrichment is temporarily unavailable. Pending products remain queued for retry.'
-          : error.code === 'AI_CONTENT_RATE_LIMITED'
-            ? 'Sylva AI is temporarily unavailable. Please retry shortly.'
-            : 'Sylva AI could not generate product content. Check the private model endpoint and backend logs.',
+    console.error('[Sylva AI] could not queue product draft:', error.message);
+    return res.status(503).json({
+      success: false,
+      code: 'SYLVA_AI_QUEUE_REQUEST_FAILED',
+      message: 'Sylva AI could not queue this product. Refresh the catalogue and try again.',
     });
   }
 });

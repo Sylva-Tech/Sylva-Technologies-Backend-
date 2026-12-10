@@ -35,6 +35,7 @@ async function processOneDraft() {
   const product = await AliExpressCatalogProduct.findById(claimed._id);
   if (!product) return false;
 
+  console.info('[Sylva AI worker] generating catalogue draft', { productId: String(product._id), attempt: Number(product.aiContentDraft?.attempts || 0) + 1 });
   try {
     const generated = await generateAliExpressProductContent({
       title: product.title,
