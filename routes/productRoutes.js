@@ -214,6 +214,66 @@ router.get('/filters', async (req, res) => {
 });
 
 /*
+ * GET /api/products/admin/catalog
+ *
+ * Admin catalogue listing. Unlike the public storefront, the admin must be
+ * able to see inactive and unapproved records so they can be reviewed and
+ * managed. AliExpress review records are loaded separately by the supplier
+ * catalogue endpoint.
+ */
+router.get('/admin/catalog', protect, adminOnly, async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 100));
+    const filter = {};
+    const search = String(req.query.search || '').trim();
+
+    if (search) {
+      const escaped = search.replace(/[.*+?^\${}()|[\]\\]/g, (character) => String.fromCharCode(92) + character);
+      const expression = new RegExp(escaped, 'i');
+      filter.$or = [
+        { name: expression },
+        { brand: expression },
+        { code: expression },
+        { sku: expression },
+      ];
+    }
+
+    const [records, totalProducts] = await Promise.all([
+      Product.find(filter)
+        .populate('category', 'name slug')
+        .populate('seller', 'name email sellerProfile.storeName')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Product.countDocuments(filter),
+    ]);
+
+    const products = records.map((product) => ({
+      ...product,
+      origin: product.origin ||
+        (product.seller || product.source === 'seller' ? 'seller_store' :
+          (product.source === 'aliexpress' ? 'aliexpress' : 'sylva_owned')),
+    }));
+
+    return res.json({
+      success: true,
+      products,
+      totalProducts,
+      page,
+      totalPages: Math.ceil(totalProducts / limit),
+    });
+  } catch (error) {
+    console.error('Admin product catalogue load error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Unable to load the admin product catalogue.',
+    });
+  }
+});
+
+/*
  * GET /api/products
  *
  * Public product catalogue.
