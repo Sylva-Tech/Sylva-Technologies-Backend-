@@ -229,12 +229,7 @@ router.get('/admin/catalog', protect, adminOnly, async (req, res) => {
     const search = String(req.query.search || '').trim();
 
     if (search) {
-      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\/*
- * GET /api/products
- *
- * Public product catalogue.
- */
-router.get('/', async (req, res) => {');
+      const escaped = search.replace(/[.*+?^${}()|[\\]\\\\]/g, (character) => '\\\\' + character);
       const expression = new RegExp(escaped, 'i');
       filter.$or = [
         { name: expression },
