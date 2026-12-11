@@ -53,7 +53,7 @@ async function main() {
   if (!workerSecret) throw new Error('Set SYLVA_AI_REMOTE_WORKER_SECRET in .env.sylva-ai-worker and Render.');
   if (!apiBase.startsWith('https://')) throw new Error('SYLVA_AI_REMOTE_API_URL must use HTTPS.');
   assertLocalOllama();
-  if (!process.env.TAVILY_API_KEY) throw new Error('Set TAVILY_API_KEY in .env.sylva-ai-worker for product research.');
+  // TAVILY_API_KEY is optional; local Qwen can draft from supplied catalogue facts without live research.
   console.info('[Sylva AI local worker] connected to Sylva API; Ollama endpoint is local.', {
     apiBase, model: process.env.OLLAMA_MODEL || 'qwen2.5:3b', pollSeconds: pollMs / 1000,
   });
