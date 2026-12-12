@@ -86,26 +86,35 @@ const validateContent=(v)=>{
 const generateAliExpressProductContent=async(product)=>{
   let webResearch;
   let researchWarning = '';
-  try {
-    webResearch = await researchProductOnWeb(product);
-  } catch (error) {
-    // Web research is optional: a missing/invalid provider key or an outage
-    // must not prevent local Ollama from drafting from supplied catalogue facts.
-    const providerRejectedKey = [401, 403].includes(Number(error?.providerStatus || error?.status));
-    researchWarning = providerRejectedKey
-      ? 'Live web research is unavailable because the research provider rejected its API key. Verify exact-model specifications against the manufacturer before approval.'
-      : 'Live web research is unavailable. This draft uses supplied catalogue facts only; verify exact-model specifications against the manufacturer before approval.';
+  if (product.skipWebResearch === true) {
     webResearch = {
       query: String(product.title || product.name || '').trim(),
-      researchStatus: 'unavailable',
+      researchStatus: 'skipped_for_fast_edit',
       sources: [],
       researchText: '',
       sourceCount: 0,
     };
-    console.warn('[Sylva AI research] optional web research skipped', {
-      code: error?.code || 'SYLVA_AI_RESEARCH_UNAVAILABLE',
-      providerStatus: Number(error?.providerStatus || error?.status) || null,
-    });
+    researchWarning = 'Live web research was skipped for a faster edit draft. Content uses supplied product facts only; verify exact-model specifications before approval.';
+  } else {
+    try {
+      webResearch = await researchProductOnWeb(product);
+    } catch (error) {
+      const providerRejectedKey = [401, 403].includes(Number(error?.providerStatus || error?.status));
+      researchWarning = providerRejectedKey
+        ? 'Live web research is unavailable because the research provider rejected its API key. Verify exact-model specifications against the manufacturer before approval.'
+        : 'Live web research is unavailable. This draft uses supplied catalogue facts only; verify exact-model specifications against the manufacturer before approval.';
+      webResearch = {
+        query: String(product.title || product.name || '').trim(),
+        researchStatus: 'unavailable',
+        sources: [],
+        researchText: '',
+        sourceCount: 0,
+      };
+      console.warn('[Sylva AI research] optional web research skipped', {
+        code: error?.code || 'SYLVA_AI_RESEARCH_UNAVAILABLE',
+        providerStatus: Number(error?.providerStatus || error?.status) || null,
+      });
+    }
   }
   const raw=Array.isArray(product.productAttributes)?product.productAttributes:Object.entries(product.specifications&&typeof product.specifications==='object'?product.specifications:{}).map(([name,value])=>({name,value}));
   const attributes=raw.filter(x=>x?.name&&x?.value!==undefined&&x?.value!==null&&String(x.value).trim()&&!/supplier|aliexpress|shipping|delivery|exchange|markup|profit|wholesale|purchase|cost|price|url|store|seller|internal|source|raw|order|payment|wallet/i.test(String(x.name))).slice(0,24).map(x=>({name:String(x.name).slice(0,80),value:String(x.value).slice(0,240)}));
@@ -148,7 +157,7 @@ const generateAliExpressProductContent=async(product)=>{
       {role:'user',content:'Create a factual product content draft from this JSON data:\n'+JSON.stringify(safeInput)},
     ],
     format:CONTENT_SCHEMA,
-    options:{temperature:0.15},
+    options:{temperature:0.15,...(product.fastEdit === true ? { num_predict: 900, num_ctx: 3072 } : {})},
     parse:(raw)=>{
       let parsed;
       try{parsed=JSON.parse(raw);}catch{throw Object.assign(new Error('Sylva AI returned invalid structured product content.'),{code:'AI_CONTENT_INVALID_JSON',status:502});}
