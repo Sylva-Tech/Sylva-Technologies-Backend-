@@ -203,97 +203,13 @@ const applySellerSettlement = async (order) => {
 
     const settlementReference = `order:${order.orderNumber}`;
     const sellerCountry = String(seller.sellerProfile?.country || 'KE').toUpperCase();
-<<<<<<< HEAD
-    if ((seller.wallet?.transactions || []).some((tx) => tx.reference === settlementReference)) continue;
-    const orderCurrency = String(order.currency || 'KES').toUpperCase();
-    const now = new Date();
-
-    if (sellerCountry !== 'KE') {
-      // Current checkout accepts KES payments. Never silently mix KES into a USD wallet:
-      // an explicit finance-configured KES-per-USD rate is required for international sellers.
-      const kesPerUsd = Number(process.env.WALLET_KES_PER_USD);
-      if (orderCurrency === 'KES' && (!Number.isFinite(kesPerUsd) || kesPerUsd <= 0)) {
-        console.error(`International seller settlement deferred for order ${order.orderNumber}: set WALLET_KES_PER_USD before settling KES proceeds to USD.`);
-        continue;
-      }
-      const settlementCurrency = orderCurrency === 'USD' ? 'USD' : 'USD';
-      const settlementAmount = orderCurrency === 'USD'
-        ? roundMoney(settlement.netAmount)
-        : roundMoney(settlement.netAmount / kesPerUsd);
-      const usdWallet = seller.usdWallet || {
-        currency: 'USD', availableBalance: 0, pendingBalance: 0, transactions: [],
-      };
-      usdWallet.currency = 'USD';
-      usdWallet.transactions = Array.isArray(usdWallet.transactions) ? usdWallet.transactions : [];
-      if (usdWallet.transactions.some((tx) => tx.reference === settlementReference)) continue;
-      usdWallet.availableBalance = roundMoney(Number(usdWallet.availableBalance || 0) + settlementAmount);
-      usdWallet.lastUpdatedAt = now;
-      usdWallet.transactions.unshift({
-        _id: new mongoose.Types.ObjectId(),
-        type: 'credit',
-        amount: settlementAmount,
-        currency: settlementCurrency,
-        category: 'order_settlement',
-        status: 'completed',
-        description: `USD seller settlement for order ${order.orderNumber}.`,
-        reference: settlementReference,
-        createdAt: now,
-        updatedAt: now,
-        processedAt: now,
-        metadata: {
-          sourceCurrency: orderCurrency,
-          grossAmount: roundMoney(settlement.grossAmount),
-          grossCurrency: orderCurrency,
-          commission: roundMoney(settlement.commission),
-          commissionCurrency: orderCurrency,
-          netAmountBeforeConversion: roundMoney(settlement.netAmount),
-          exchangeRateKesPerUsd: orderCurrency === 'KES' ? kesPerUsd : null,
-          settlementCurrency: 'USD',
-          products: settlement.products,
-        },
-      });
-      seller.usdWallet = usdWallet;
-    } else {
-      const wallet = seller.wallet || {
-        currency: 'KES', availableBalance: 0, pendingBalance: 0, transactions: [],
-      };
-      wallet.currency = wallet.currency || 'KES';
-      wallet.transactions = Array.isArray(wallet.transactions) ? wallet.transactions : [];
-      if (wallet.transactions.some((tx) => tx.reference === settlementReference)) continue;
-      wallet.availableBalance = roundMoney(Number(wallet.availableBalance || 0) + Number(settlement.netAmount || 0));
-      wallet.lastUpdatedAt = now;
-      wallet.transactions.unshift({
-        _id: new mongoose.Types.ObjectId(),
-        type: 'credit',
-        amount: roundMoney(settlement.netAmount),
-        category: 'order_settlement',
-        status: 'completed',
-        description: `Order settlement for ${order.orderNumber}.`,
-        reference: settlementReference,
-        relatedOrder: order._id,
-        metadata: {
-          commission: roundMoney(settlement.commission),
-          commissionCurrency: orderCurrency,
-          grossAmount: roundMoney(settlement.grossAmount),
-          grossCurrency: orderCurrency,
-          settlementCurrency: 'KES',
-          products: settlement.products,
-        },
-        createdAt: now,
-        updatedAt: now,
-      });
-      seller.wallet = wallet;
-=======
     if ((seller.wallet?.transactions || []).some((tx) => tx.reference === settlementReference)) {
       settledCount += 1;
       continue;
->>>>>>> ea9c2fef04fd18b460cbcb05949c34ae5be45a1b
     }
     const orderCurrency = String(order.currency || 'KES').toUpperCase();
     const now = new Date();
 
-<<<<<<< HEAD
-=======
     if (sellerCountry !== 'KE') {
       // Current checkout accepts KES payments. Never silently mix KES into a USD wallet:
       // an explicit finance-configured KES-per-USD rate is required for international sellers.
@@ -376,8 +292,6 @@ const applySellerSettlement = async (order) => {
       });
       seller.wallet = wallet;
     }
-
->>>>>>> ea9c2fef04fd18b460cbcb05949c34ae5be45a1b
     await seller.save();
 
     settledCount += 1;
@@ -399,7 +313,7 @@ const applySellerSettlement = async (order) => {
 const getSellerOrderGrossAmounts = async (order) => {
   const productIds = [...new Set((order?.items || []).map((item) => item?.product ? String(item.product._id || item.product) : '').filter(Boolean))];
   if (!productIds.length) return [];
-  const products = await Product.find({ _id: { $in: productIds } }).select('_id seller name').populate('seller', '_id name sellerProfile.storeName').lean();
+  const products = await Product.find({ _id: mongoose.trusted({ $in: productIds }) }).select('_id seller name').populate('seller', '_id name sellerProfile.storeName').lean();
   const productById = new Map(products.map((product) => [String(product._id), product]));
   const sellers = new Map();
   for (const item of order.items || []) {
@@ -586,7 +500,7 @@ const createDeliveryConfirmationToken = async (order) => {
 const recordPlatformCommissionForSettlements = async (order) => {
   const productIds = [...new Set((order.items || []).map((item) => item?.product ? String(item.product._id || item.product) : '').filter(Boolean))];
   if (!productIds.length) return { recorded: 0 };
-  const products = await Product.find(mongoose.trusted({ _id: mongoose.trusted({ $in: productIds }) })).select('_id seller').lean();
+  const products = await Product.find({ _id: mongoose.trusted({ $in: productIds }) }).select('_id seller').lean();
   const sellerIds = [...new Set(products.map((product) => product.seller ? String(product.seller) : '').filter(Boolean))];
   let platform = await AdminWallet.findOne({ key: 'platform' });
   if (!platform) platform = new AdminWallet({ key: 'platform', currency: 'KES' });
@@ -2582,7 +2496,7 @@ router.post('/mpesa/callback', async (req, res) => {
       return res.json({ ResultCode: 0, ResultDesc: 'Callback received for review.' });
     }
     const duplicate = await Order.exists({
-      _id: { $ne: order._id },
+      _id: mongoose.trusted({ $ne: order._id }),
       paymentMethod: 'M-Pesa',
       paymentReference: receipt,
       paymentStatus: 'Paid',
