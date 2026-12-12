@@ -120,6 +120,10 @@ const allowedOrigins = [
 const localOriginRegex =
   /^https?:\/\/(localhost|127\.0\.0\.1):(3000|4173|5173|5174|5175)$/;
 
+// Allow preview deployments from this exact Vercel project, never arbitrary *.vercel.app origins.
+const vercelPreviewOriginRegex =
+  /^https:\/\/sylva-technologies-frontend-[a-z0-9-]+\.vercel\.app$/i;
+
 const corsOptions = {
   origin: (origin, callback) => {
     /*
@@ -137,6 +141,10 @@ const corsOptions = {
     }
 
     if (localOriginRegex.test(cleanOrigin)) {
+      return callback(null, true);
+    }
+
+    if (vercelPreviewOriginRegex.test(cleanOrigin)) {
       return callback(null, true);
     }
 
