@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const AliExpressCatalogProduct = require('../models/AliExpressCatalogProduct');
+const SylvaAIEditJob = require('../models/SylvaAIEditJob');
 
 const router = express.Router();
 const MAX_ATTEMPTS = 5;
@@ -23,6 +24,10 @@ router.use(requireWorkerSecret);
 router.post('/claim', async (req, res) => {
   try {
     const now = new Date();
+    await SylvaAIEditJob.updateMany(
+      { status: 'processing', startedAt: { $lt: new Date(Date.now() - LEASE_TIMEOUT_MS) } },
+      { $set: { status: 'pending', leaseId: '', startedAt: null } },
+    );
     await AliExpressCatalogProduct.collection.updateMany(
       { 'aiContentDraft.status': 'processing', 'aiContentDraft.processingAt': { $lt: new Date(Date.now() - LEASE_TIMEOUT_MS) } },
       { $set: { 'aiContentDraft.status': 'pending', 'aiContentDraft.processingAt': null, 'aiContentDraft.workerLeaseId': '', 'aiContentDraft.nextAttemptAt': now } },
@@ -45,16 +50,43 @@ router.post('/claim', async (req, res) => {
       { sort: { syncedAt: 1 }, returnDocument: 'after' },
     );
     const product = claim?.value || claim;
-    if (!product?._id) return res.json({ success: true, job: null });
+    if (product?._id) {
+      return res.json({
+        success: true,
+        job: {
+          jobType: 'catalogue', productId: String(product._id), leaseId, attempt: Number(product.aiContentDraft?.attempts || 1),
+          product: {
+            title: product.title || '', supplierBrand: product.supplierBrand || '',
+            categoryName: product.categoryName || '',
+            productAttributes: Array.isArray(product.productAttributes) ? product.productAttributes : [],
+            rawDescription: product.sourcePayload?.rawDescription || '', productUrl: product.productUrl || '',
+          },
+        },
+      });
+    }
+
+    const editLeaseId = crypto.randomUUID();
+    const editJob = await SylvaAIEditJob.findOneAndUpdate(
+      { status: 'pending' },
+      { $set: { status: 'processing', leaseId: editLeaseId, startedAt: now }, $inc: { attempts: 1 } },
+      { sort: { createdAt: 1 }, new: true },
+    ).populate('product', 'name brand description shortDescription keyFeatures specifications');
+    if (!editJob) return res.json({ success: true, job: null });
     return res.json({
       success: true,
       job: {
-        productId: String(product._id), leaseId, attempt: Number(product.aiContentDraft?.attempts || 1),
+        jobType: 'product-edit', editJobId: String(editJob._id), productId: String(editJob.product?._id || editJob.product),
+        leaseId: editLeaseId, attempt: editJob.attempts, targetField: editJob.targetField,
         product: {
-          title: product.title || '', supplierBrand: product.supplierBrand || '',
-          categoryName: product.categoryName || '',
-          productAttributes: Array.isArray(product.productAttributes) ? product.productAttributes : [],
-          rawDescription: product.sourcePayload?.rawDescription || '', productUrl: product.productUrl || '',
+          ...editJob.input,
+          title: editJob.input?.title || editJob.product?.name || '',
+          name: editJob.input?.name || editJob.product?.name || '',
+          brand: editJob.input?.brand || editJob.product?.brand || '',
+          categoryName: editJob.input?.categoryName || '',
+          specifications: editJob.input?.specifications || editJob.product?.specifications || {},
+          rawDescription: editJob.input?.rawDescription || editJob.product?.description || '',
+          existingContent: editJob.input?.existingContent || {},
+          productAttributes: editJob.input?.productAttributes || [],
         },
       },
     });
@@ -69,6 +101,19 @@ router.post('/:productId/complete', async (req, res) => {
     const productId = req.params.productId;
     const leaseId = String(req.body?.leaseId || '').trim();
     const draft = req.body?.draft;
+    if (req.body?.jobType === 'product-edit') {
+      const editJob = await SylvaAIEditJob.findOne({ _id: req.body?.editJobId, product: productId, status: 'processing', leaseId });
+      if (!editJob) return res.status(409).json({ success: false, code: 'SYLVA_AI_WORKER_LEASE_EXPIRED' });
+      if (!draft || typeof draft.shortDescription !== 'string' || typeof (draft.fullDescription || draft.description) !== 'string') {
+        return res.status(400).json({ success: false, code: 'SYLVA_AI_WORKER_INCOMPLETE_DRAFT' });
+      }
+      editJob.result = draft;
+      editJob.status = 'completed';
+      editJob.completedAt = new Date();
+      editJob.leaseId = '';
+      await editJob.save();
+      return res.json({ success: true, status: 'completed', jobId: String(editJob._id) });
+    }
     if (!mongoose.isValidObjectId(productId) || !leaseId || !draft || typeof draft !== 'object') {
       return res.status(400).json({ success: false, code: 'SYLVA_AI_WORKER_INVALID_COMPLETION' });
     }
@@ -98,6 +143,15 @@ router.post('/:productId/fail', async (req, res) => {
   try {
     const productId = req.params.productId;
     const leaseId = String(req.body?.leaseId || '').trim();
+    if (req.body?.jobType === 'product-edit') {
+      const editJob = await SylvaAIEditJob.findOne({ _id: req.body?.editJobId, product: productId, status: 'processing', leaseId });
+      if (!editJob) return res.status(409).json({ success: false, code: 'SYLVA_AI_WORKER_LEASE_EXPIRED' });
+      editJob.status = 'failed';
+      editJob.errorCode = String(req.body?.code || 'SYLVA_AI_LOCAL_WORKER_FAILED').slice(0, 240);
+      editJob.leaseId = '';
+      await editJob.save();
+      return res.json({ success: true, status: 'failed' });
+    }
     if (!mongoose.isValidObjectId(productId) || !leaseId) return res.status(400).json({ success: false, code: 'SYLVA_AI_WORKER_INVALID_FAILURE' });
     const product = await AliExpressCatalogProduct.findOne({
       _id: productId, 'aiContentDraft.status': 'processing', 'aiContentDraft.workerLeaseId': leaseId,

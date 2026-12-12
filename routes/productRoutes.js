@@ -2161,70 +2161,57 @@ const editAiLimiter = require('express-rate-limit')({
 });
 
 router.post('/:id/ai-content-draft', protect, adminOnly, editAiLimiter, async (req, res) => {
-  const startedAt = Date.now();
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ success: false, code: 'INVALID_PRODUCT_ID', message: 'Invalid product identifier.' });
-    }
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ success: false, code: 'INVALID_PRODUCT_ID' });
     const targetField = String(req.body?.targetField || 'all');
-    const allowedTargets = new Set(['all', 'shortDescription', 'keyFeatures', 'description']);
-    if (!allowedTargets.has(targetField)) {
+    if (!['all', 'shortDescription', 'keyFeatures', 'description'].includes(targetField)) {
       return res.status(400).json({ success: false, code: 'INVALID_AI_TARGET', message: 'Unsupported Sylva AI content target.' });
     }
     const product = await Product.findById(req.params.id).populate('category', 'name').lean();
     if (!product) return res.status(404).json({ success: false, code: 'PRODUCT_NOT_FOUND', message: 'Product not found.' });
-
     let specifications = req.body?.specifications;
     if (!specifications || typeof specifications !== 'object' || Array.isArray(specifications)) specifications = product.specifications || {};
-    const { generateAliExpressProductContent } = require('../services/aiProductContentService');
-    const draft = await generateAliExpressProductContent({
-      title: String(req.body?.name || product.name || '').slice(0, 500),
-      name: String(req.body?.name || product.name || '').slice(0, 500),
-      brand: String(req.body?.brand || product.brand || '').slice(0, 120),
-      categoryName: String(product.category?.name || req.body?.categoryName || '').slice(0, 120),
-      specifications,
-      rawDescription: String(req.body?.description || product.description || '').slice(0, 5000),
-      productAttributes: Object.entries(specifications).slice(0, 40).map(([name, value]) => ({ name, value: String(value ?? '').slice(0, 240) })),
-      existingContent: {
-        shortDescription: String(req.body?.shortDescription ?? product.shortDescription ?? '').slice(0, 500),
-        keyFeatures: Array.isArray(req.body?.keyFeatures) ? req.body.keyFeatures.slice(0, 12) : (Array.isArray(product.keyFeatures) ? product.keyFeatures : []),
-        description: String(req.body?.description ?? product.description ?? '').slice(0, 5000),
-      },
+    const SylvaAIEditJob = require('../models/SylvaAIEditJob');
+    const job = await SylvaAIEditJob.create({
+      product: product._id,
+      requestedBy: req.user._id,
       targetField,
-      skipWebResearch: true,
-      fastEdit: true,
+      input: {
+        title: String(req.body?.name || product.name || '').slice(0, 500),
+        name: String(req.body?.name || product.name || '').slice(0, 500),
+        brand: String(req.body?.brand || product.brand || '').slice(0, 120),
+        categoryName: String(product.category?.name || '').slice(0, 120),
+        specifications,
+        rawDescription: String(req.body?.description || product.description || '').slice(0, 5000),
+        productAttributes: Object.entries(specifications).slice(0, 40).map(([name, value]) => ({ name, value: String(value ?? '').slice(0, 240) })),
+        existingContent: {
+          shortDescription: String(req.body?.shortDescription ?? product.shortDescription ?? '').slice(0, 500),
+          keyFeatures: Array.isArray(req.body?.keyFeatures) ? req.body.keyFeatures.slice(0, 12) : (Array.isArray(product.keyFeatures) ? product.keyFeatures : []),
+          description: String(req.body?.description ?? product.description ?? '').slice(0, 5000),
+        },
+      },
     });
-
-    const safeDraft = {
-      ...draft,
-      description: draft.fullDescription || draft.description || '',
-      fullDescription: draft.fullDescription || draft.description || '',
-      specifications: Array.isArray(draft.specifications)
-        ? Object.fromEntries(draft.specifications.map((item) => [item.name, item.value]))
-        : (draft.specifications || specifications),
-      generation: { provider: draft.provider || 'sylva', model: draft.model || '', warnings: draft.warnings || [], researchSources: draft.researchSources || [] },
-      elapsedMs: Date.now() - startedAt,
-    };
     res.set('Cache-Control', 'no-store');
-    return res.json({ success: true, draft: safeDraft });
+    return res.status(202).json({ success: true, jobId: String(job._id), status: job.status, message: 'Sylva is preparing your draft.' });
   } catch (error) {
-    const status = error.code === 'SYLVA_AI_TIMEOUT' || error.code === 'SYLVA_AI_UNAVAILABLE' ? 503
-      : error.code === 'SYLVA_AI_RATE_LIMITED' ? 429
-        : Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 502;
-    console.error('[Sylva AI product edit] generation failed', {
-      productId: req.params.id,
-      targetField: String(req.body?.targetField || 'all'),
-      code: error.code || 'SYLVA_AI_EDIT_FAILED',
-      providerStatus: error.providerStatus || null,
-      elapsedMs: Date.now() - startedAt,
-      message: error.message,
-    });
-    return res.status(status).json({
-      success: false,
-      code: error.code || 'SYLVA_AI_EDIT_FAILED',
-      message: error.message || 'Sylva could not generate product content. Please try again.',
-      retryable: error.retryable !== false,
-    });
+    console.error('[Sylva AI product edit] queue failed', { productId: req.params.id, code: error.code || 'SYLVA_AI_EDIT_QUEUE_FAILED' });
+    return res.status(500).json({ success: false, code: 'SYLVA_AI_EDIT_QUEUE_FAILED', message: 'Unable to queue Sylva AI draft. Please retry.' });
+  }
+});
+
+router.get('/:id/ai-content-draft/:jobId', protect, adminOnly, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id) || !mongoose.Types.ObjectId.isValid(req.params.jobId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_AI_JOB_ID' });
+    }
+    const SylvaAIEditJob = require('../models/SylvaAIEditJob');
+    const job = await SylvaAIEditJob.findOne({ _id: req.params.jobId, product: req.params.id, requestedBy: req.user._id }).lean();
+    if (!job) return res.status(404).json({ success: false, code: 'AI_JOB_NOT_FOUND' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ success: true, status: job.status, draft: job.status === 'completed' ? job.result : undefined,
+      error: job.status === 'failed' ? { code: job.errorCode || 'SYLVA_AI_EDIT_FAILED' } : undefined });
+  } catch (error) {
+    return res.status(500).json({ success: false, code: 'AI_JOB_STATUS_FAILED' });
   }
 });
 
