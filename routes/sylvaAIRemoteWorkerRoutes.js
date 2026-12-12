@@ -24,6 +24,10 @@ router.use(requireWorkerSecret);
 router.post('/claim', async (req, res) => {
   try {
     const now = new Date();
+    await SylvaAIEditJob.updateMany(
+      { status: 'processing', startedAt: { $lt: new Date(Date.now() - LEASE_TIMEOUT_MS) } },
+      { $set: { status: 'pending', leaseId: '', startedAt: null } },
+    );
     await AliExpressCatalogProduct.collection.updateMany(
       { 'aiContentDraft.status': 'processing', 'aiContentDraft.processingAt': { $lt: new Date(Date.now() - LEASE_TIMEOUT_MS) } },
       { $set: { 'aiContentDraft.status': 'pending', 'aiContentDraft.processingAt': null, 'aiContentDraft.workerLeaseId': '', 'aiContentDraft.nextAttemptAt': now } },
