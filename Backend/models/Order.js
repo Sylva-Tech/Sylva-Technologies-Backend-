@@ -182,18 +182,6 @@ const orderSchema = new mongoose.Schema(
         lowercase: true,
       },
 
-<<<<<<< HEAD
-      country: {
-        type: String,
-        trim: true,
-        maxlength: 100,
-      },
-
-      county: {
-        type: String,
-        trim: true,
-      },
-=======
       idNumber: { type: String, trim: true, maxlength: 50, default: '' },
       customerReference: { type: String, trim: true, maxlength: 30, default: '' },
 
@@ -201,7 +189,6 @@ const orderSchema = new mongoose.Schema(
       county: { type: String, trim: true },
       subCounty: { type: String, trim: true },
       ward: { type: String, trim: true },
->>>>>>> ea9c2fef04fd18b460cbcb05949c34ae5be45a1b
 
       deliveryLocation: {
         type: String,
