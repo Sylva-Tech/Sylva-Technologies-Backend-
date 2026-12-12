@@ -314,7 +314,7 @@ const applySellerSettlement = async (order) => {
 const getSellerOrderGrossAmounts = async (order) => {
   const productIds = [...new Set((order?.items || []).map((item) => item?.product ? String(item.product._id || item.product) : '').filter(Boolean))];
   if (!productIds.length) return [];
-  const products = await Product.find({ _id: { $in: productIds } }).select('_id seller name').populate('seller', '_id name sellerProfile.storeName').lean();
+  const products = await Product.find({ _id: mongoose.trusted({ $in: productIds }) }).select('_id seller name').populate('seller', '_id name sellerProfile.storeName').lean();
   const productById = new Map(products.map((product) => [String(product._id), product]));
   const sellers = new Map();
   for (const item of order.items || []) {
@@ -501,7 +501,7 @@ const createDeliveryConfirmationToken = async (order) => {
 const recordPlatformCommissionForSettlements = async (order) => {
   const productIds = [...new Set((order.items || []).map((item) => item?.product ? String(item.product._id || item.product) : '').filter(Boolean))];
   if (!productIds.length) return { recorded: 0 };
-  const products = await Product.find(mongoose.trusted({ _id: mongoose.trusted({ $in: productIds }) })).select('_id seller').lean();
+  const products = await Product.find({ _id: mongoose.trusted({ $in: productIds }) }).select('_id seller').lean();
   const sellerIds = [...new Set(products.map((product) => product.seller ? String(product.seller) : '').filter(Boolean))];
   let platform = await AdminWallet.findOne({ key: 'platform' });
   if (!platform) platform = new AdminWallet({ key: 'platform', currency: 'KES' });
@@ -2497,7 +2497,7 @@ router.post('/mpesa/callback', async (req, res) => {
       return res.json({ ResultCode: 0, ResultDesc: 'Callback received for review.' });
     }
     const duplicate = await Order.exists({
-      _id: { $ne: order._id },
+      _id: mongoose.trusted({ $ne: order._id }),
       paymentMethod: 'M-Pesa',
       paymentReference: receipt,
       paymentStatus: 'Paid',
