@@ -2149,6 +2149,86 @@ router.put(
 );
 
 /* =========================================================
+   ADMIN SYLVA AI PRODUCT EDIT DRAFT
+   ========================================================= */
+
+const editAiLimiter = require('express-rate-limit')({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { success: false, code: 'SYLVA_AI_RATE_LIMITED', message: 'Too many Sylva AI requests. Please wait and try again.' },
+});
+
+router.post('/:id/ai-content-draft', protect, adminOnly, editAiLimiter, async (req, res) => {
+  const startedAt = Date.now();
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_PRODUCT_ID', message: 'Invalid product identifier.' });
+    }
+    const targetField = String(req.body?.targetField || 'all');
+    const allowedTargets = new Set(['all', 'shortDescription', 'keyFeatures', 'description']);
+    if (!allowedTargets.has(targetField)) {
+      return res.status(400).json({ success: false, code: 'INVALID_AI_TARGET', message: 'Unsupported Sylva AI content target.' });
+    }
+    const product = await Product.findById(req.params.id).populate('category', 'name').lean();
+    if (!product) return res.status(404).json({ success: false, code: 'PRODUCT_NOT_FOUND', message: 'Product not found.' });
+
+    let specifications = req.body?.specifications;
+    if (!specifications || typeof specifications !== 'object' || Array.isArray(specifications)) specifications = product.specifications || {};
+    const { generateAliExpressProductContent } = require('../services/aiProductContentService');
+    const draft = await generateAliExpressProductContent({
+      title: String(req.body?.name || product.name || '').slice(0, 500),
+      name: String(req.body?.name || product.name || '').slice(0, 500),
+      brand: String(req.body?.brand || product.brand || '').slice(0, 120),
+      categoryName: String(product.category?.name || req.body?.categoryName || '').slice(0, 120),
+      specifications,
+      rawDescription: String(req.body?.description || product.description || '').slice(0, 5000),
+      productAttributes: Object.entries(specifications).slice(0, 40).map(([name, value]) => ({ name, value: String(value ?? '').slice(0, 240) })),
+      existingContent: {
+        shortDescription: String(req.body?.shortDescription ?? product.shortDescription ?? '').slice(0, 500),
+        keyFeatures: Array.isArray(req.body?.keyFeatures) ? req.body.keyFeatures.slice(0, 12) : (Array.isArray(product.keyFeatures) ? product.keyFeatures : []),
+        description: String(req.body?.description ?? product.description ?? '').slice(0, 5000),
+      },
+      targetField,
+      skipWebResearch: true,
+      fastEdit: true,
+    });
+
+    const safeDraft = {
+      ...draft,
+      description: draft.fullDescription || draft.description || '',
+      fullDescription: draft.fullDescription || draft.description || '',
+      specifications: Array.isArray(draft.specifications)
+        ? Object.fromEntries(draft.specifications.map((item) => [item.name, item.value]))
+        : (draft.specifications || specifications),
+      generation: { provider: draft.provider || 'sylva', model: draft.model || '', warnings: draft.warnings || [], researchSources: draft.researchSources || [] },
+      elapsedMs: Date.now() - startedAt,
+    };
+    res.set('Cache-Control', 'no-store');
+    return res.json({ success: true, draft: safeDraft });
+  } catch (error) {
+    const status = error.code === 'SYLVA_AI_TIMEOUT' || error.code === 'SYLVA_AI_UNAVAILABLE' ? 503
+      : error.code === 'SYLVA_AI_RATE_LIMITED' ? 429
+        : Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 502;
+    console.error('[Sylva AI product edit] generation failed', {
+      productId: req.params.id,
+      targetField: String(req.body?.targetField || 'all'),
+      code: error.code || 'SYLVA_AI_EDIT_FAILED',
+      providerStatus: error.providerStatus || null,
+      elapsedMs: Date.now() - startedAt,
+      message: error.message,
+    });
+    return res.status(status).json({
+      success: false,
+      code: error.code || 'SYLVA_AI_EDIT_FAILED',
+      message: error.message || 'Sylva could not generate product content. Please try again.',
+      retryable: error.retryable !== false,
+    });
+  }
+});
+
+/* =========================================================
    PUBLIC PRODUCT BY ID
    ========================================================= */
 
