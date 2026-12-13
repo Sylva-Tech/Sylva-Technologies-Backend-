@@ -13,13 +13,13 @@ Production-ready Node.js/Express/MongoDB API for the Sylva Technologies e-commer
 - Rate limiting, Helmet hardening, CORS, and centralized error handling
 
 ## Requirements
-- Node.js 18+
+- Node.js >=24.22.1 <25
 - MongoDB Atlas or local MongoDB instance
 - SMTP email credentials
 - Optional SMS provider configuration
 
 ## Installation
-1. Open the backend folder.
+1. Open the repository root — the directory containing `package.json`, `server.js`, `app.js`, and `workers/`.
 2. Copy `.env.example` to `.env`.
 3. Fill in your values.
 4. Install dependencies:
