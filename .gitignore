@@ -2,7 +2,6 @@
 .env
 .env.local
 .env.*
-Backend/.env
 Frontend/.env
 *.local
 

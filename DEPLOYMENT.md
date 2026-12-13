@@ -1,58 +1,58 @@
 # Sylva Technologies deployment
 
-The application is organized for two deployable repositories:
+This repository contains the canonical Node.js backend at the repository root and the Vite frontend under `Frontend/`.
 
-- `sylva-technologies-frontend`: the `Frontend` directory, deployed to Vercel, Netlify, or another static Vite host.
-- `sylva-technologies-backend`: the `Backend` directory, deployed to Render, Railway, or another Node.js host.
+## Backend (Render)
+
+The backend service must use the **repository root** as its Root Directory. In Render, leave Root Directory blank.
+
+- Repository: `Sylva-Tech/Sylva-Technologies-Backend-`
+- Branch: `main`
+- Root Directory: blank (repository root)
+- Build Command: `npm install`
+- Start Command: `npm start`
+- Node.js: `>=24.22.1 <25` (see `.node-version` and `package.json`)
+
+Use the root-level `.env.example` as the environment-variable reference. Configure private values in Render's Environment settings; never commit `.env` or production secrets.
+
+After deployment, verify `GET /api/health` at the production API domain. The local Sylva AI worker is started separately on the trusted Windows machine with `npm run worker:sylva-ai`; configure its local environment from `.env.sylva-ai-worker.example` and keep its shared worker secret identical to the Render value. Do not run the local worker on Render.
 
 ## Frontend
 
+The Vite application is in `Frontend/` and is deployed separately to Vercel.
+
 1. Copy `Frontend/.env.example` to `Frontend/.env.local`.
 2. Set `VITE_API_BASE_URL` to the deployed backend API URL, including `/api`.
-3. Set `VITE_PAYPAL_CLIENT_ID` and `VITE_WHATSAPP_NUMBER`.
-4. Run `npm install`, `npm run build`, and deploy the generated `dist` directory through the selected Vite host.
+3. Set only public `VITE_*` values in the frontend environment.
+4. Run frontend install/build commands from `Frontend/` and deploy its generated `dist` directory.
 5. Configure SPA fallback/rewrite rules so browser routes such as `/product/...` serve `index.html`.
 
-## Backend
-
-1. Deploy the contents of `Backend` as a Node.js service.
-2. Set the variables in `Backend/.env.example` in the hosting provider dashboard.
-3. Set `CLIENT_URL` to a comma-separated list of allowed frontend origins, for example:
-
-  `https://sylva-technologies-frontend.vercel.app,https://www.example.com`
-
-  Do not add a trailing slash to the origin. The backend also normalizes one if it is present.
-
-4. Set `MONGO_URI`, `JWT_SECRET`, and the email/cloud storage credentials before accepting traffic.
-5. Use `npm start` as the production command. The service listens on `PORT` supplied by the host.
-6. Verify `GET /api/health` after deployment.
-
-## Repository separation
-
-Create two repositories without copying environment files or build output:
+## Repository structure
 
 ```text
-sylva-technologies-frontend/
-  src/
-  public/
-  package.json
-  .env.example
-
-sylva-technologies-backend/
-  config/
-  controllers/
-  routes/
-  models/
-  package.json
-  .env.example
+Sylva-Technologies-Backend-/
+├── config/
+├── middleware/
+├── models/
+├── routes/
+├── scripts/
+├── services/
+├── tests/
+├── utils/
+├── workers/
+├── Frontend/
+├── app.js
+├── server.js
+├── package.json
+└── package-lock.json
 ```
 
-Keep `.env`, `.env.local`, `node_modules`, and `dist` ignored. The frontend only receives public `VITE_*` values; private database, JWT, email, and cloud credentials stay on the backend.
+There is one backend application: the repository root. Do not deploy or run a nested `Backend/` directory.
 
 ## API and CORS
 
-The frontend reads `VITE_API_BASE_URL` and falls back to the local API for development. The backend accepts requests from local Vite ports and the comma-separated `CLIENT_URL` origins with credentials enabled.
+The frontend reads `VITE_API_BASE_URL`. The backend accepts configured frontend origins through `CLIENT_URL`. Set `CLIENT_URL` to a comma-separated list of exact allowed origins without trailing slashes.
 
-## PayPal
+## Security
 
-The checkout already exposes PayPal as a payment method and accepts a transaction reference. Set `VITE_PAYPAL_CLIENT_ID` when wiring the PayPal JavaScript SDK or hosted buttons. Payment verification must remain server-side before marking an order paid.
+Keep `.env`, `.env.local`, `node_modules`, and build output out of Git. The frontend receives public `VITE_*` values only; database, JWT, email, AI worker, and cloud credentials remain server-side.
