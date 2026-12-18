@@ -106,8 +106,8 @@ router.get('/status', protect, adminOnly, async (req, res) => {
           marketplace: 'amazon.com',
           associateTagConfigured: Boolean(amazonTag()),
           creatorsApiConfigured: hasCreatorsCredentials,
-          productSearchAvailable: hasCreatorsCredentials,
-          note: hasCreatorsCredentials ? 'Creators API credentials are configured. Search will verify live API entitlement.' : 'Creators API access is not configured. You can prepare affiliate links using ASINs, but catalogue search requires approved Creators API credentials.',
+          productSearchAvailable: hasCreatorsCredentials && process.env.AMAZON_MOBILE_CONTENT_APPROVED === 'true',
+          note: !hasCreatorsCredentials ? 'Creators API credentials are not configured. Use the compliant ASIN workflow with original product copy.' : process.env.AMAZON_MOBILE_CONTENT_APPROVED === 'true' ? 'Creators API credentials and mobile-content approval are configured. Verify written approval covers this exact site.' : 'Creators API credentials are configured, but API product content remains disabled until written approval for this mobile-optimized site is documented.',
         },
         pinterest: {
           configured: pinterestConfigured(),
@@ -212,6 +212,7 @@ router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
 router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, res) => {
   try {
     if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
+    if (process.env.AMAZON_MOBILE_CONTENT_APPROVED !== 'true') return res.status(403).json({ success: false, code: 'AMAZON_MOBILE_CONTENT_APPROVAL_REQUIRED', message: 'Amazon Program Content search is disabled until written approval for use on Sylva mobile-optimized site is documented.' });
     const keywords = String(req.body.keywords || '').trim().slice(0, 120);
     if (keywords.length < 2) return res.status(400).json({ success: false, message: 'Enter at least two characters to search Amazon.' });
     const data = await creatorsRequest('searchItems', {
