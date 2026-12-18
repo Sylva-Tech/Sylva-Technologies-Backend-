@@ -1,0 +1,373 @@
+const express = require('express');
+const crypto = require('crypto');
+const rateLimit = require('express-rate-limit');
+const { protect, adminOnly } = require('../middleware/authMiddleware');
+const AffiliateProduct = require('../models/AffiliateProduct');
+const PinterestConnection = require('../models/PinterestConnection');
+const PinterestOAuthState = require('../models/PinterestOAuthState');
+
+const router = express.Router();
+const pinterestScopes = ['boards:read', 'boards:write', 'pins:read', 'pins:write', 'user_accounts:read'];
+const connectLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 8,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many affiliate integration requests. Try again later.' },
+});
+
+const encrypt = (value) => {
+  const key = Buffer.from(String(process.env.PINTEREST_TOKEN_ENCRYPTION_KEY || ''), 'hex');
+  if (key.length !== 32) throw new Error('PINTEREST_TOKEN_ENCRYPTION_KEY must be a 64-character hex value.');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(value), 'utf8'), cipher.final()]);
+  return [iv.toString('hex'), cipher.getAuthTag().toString('hex'), encrypted.toString('hex')].join('.');
+};
+const decrypt = (value) => {
+  const [ivHex, tagHex, encryptedHex] = String(value || '').split('.');
+  const key = Buffer.from(String(process.env.PINTEREST_TOKEN_ENCRYPTION_KEY || ''), 'hex');
+  if (key.length !== 32 || !ivHex || !tagHex || !encryptedHex) throw new Error('Pinterest token encryption is unavailable.');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(encryptedHex, 'hex')), decipher.final()]).toString('utf8');
+};
+
+async function getPinterestAccessToken(connection) {
+  if (connection.accessTokenExpiresAt && connection.accessTokenExpiresAt.getTime() > Date.now() + 60000) {
+    return decrypt(connection.accessTokenEncrypted);
+  }
+  if (!connection.refreshTokenEncrypted) throw new Error('Pinterest access token expired. Reconnect the Pinterest account.');
+  const credentials = Buffer.from(process.env.PINTEREST_CLIENT_ID + ':' + process.env.PINTEREST_CLIENT_SECRET).toString('base64');
+  const response = await fetch('https://api.pinterest.com/v5/oauth/token', {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: decrypt(connection.refreshTokenEncrypted) }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) throw new Error('Pinterest token refresh failed. Reconnect Pinterest in Sylva Admin.');
+  connection.accessTokenEncrypted = encrypt(data.access_token);
+  if (data.refresh_token) connection.refreshTokenEncrypted = encrypt(data.refresh_token);
+  connection.accessTokenExpiresAt = data.expires_in ? new Date(Date.now() + Number(data.expires_in) * 1000) : null;
+  if (data.refresh_token_expires_in) connection.refreshTokenExpiresAt = new Date(Date.now() + Number(data.refresh_token_expires_in) * 1000);
+  await connection.save();
+  return data.access_token;
+}
+
+const pinterestConfigured = () => Boolean(
+  process.env.PINTEREST_CLIENT_ID &&
+  process.env.PINTEREST_CLIENT_SECRET &&
+  process.env.PINTEREST_REDIRECT_URI &&
+  /^[a-f0-9]{64}$/i.test(process.env.PINTEREST_TOKEN_ENCRYPTION_KEY || '')
+);
+const amazonTag = () => String(process.env.AMAZON_ASSOCIATE_TAG || '').trim();
+let creatorsToken = '';
+let creatorsTokenExpiresAt = 0;
+const creatorsConfigured = () => Boolean(process.env.AMAZON_CREATORS_CREDENTIAL_ID && process.env.AMAZON_CREATORS_CREDENTIAL_SECRET && process.env.AMAZON_CREATORS_CREDENTIAL_VERSION && amazonTag());
+async function getCreatorsToken() {
+  if (creatorsToken && Date.now() < creatorsTokenExpiresAt - 60000) return creatorsToken;
+  const response = await fetch('https://api.amazon.com/auth/o2/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      grant_type: 'client_credentials',
+      client_id: process.env.AMAZON_CREATORS_CREDENTIAL_ID,
+      client_secret: process.env.AMAZON_CREATORS_CREDENTIAL_SECRET,
+      scope: 'creatorsapi::default',
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) throw new Error('Amazon Creators API authentication failed (HTTP ' + response.status + '). Confirm credential version 3.1 and API entitlement.');
+  creatorsToken = data.access_token;
+  creatorsTokenExpiresAt = Date.now() + Number(data.expires_in || 3600) * 1000;
+  return creatorsToken;
+}
+async function creatorsRequest(path, payload) {
+  const token = await getCreatorsToken();
+  const response = await fetch('https://creatorsapi.amazon/catalog/v1/' + path, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
+      'x-marketplace': 'www.amazon.com',
+    },
+    body: JSON.stringify({ ...payload, marketplace: 'www.amazon.com', partnerTag: amazonTag() }),
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error('Amazon Creators API request failed (HTTP ' + response.status + '). Check API entitlement, credentials and partner tag.');
+  return data;
+}
+
+const validAmazonUrl = (value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && ['amazon.com', 'www.amazon.com'].includes(url.hostname.toLowerCase());
+  } catch { return false; }
+};
+
+router.get('/public/products', async (req, res) => {
+  try {
+    const products = await AffiliateProduct.find({ status: { $in: ['ready', 'published'] } })
+      .select('asin title description imageUrl amazonUrl status updatedAt')
+      .sort({ updatedAt: -1 }).limit(60).lean();
+    return res.json({ success: true, products });
+  } catch { return res.status(500).json({ success: false, message: 'Unable to load affiliate recommendations.' }); }
+});
+
+router.get('/status', protect, adminOnly, async (req, res) => {
+  try {
+    const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).lean();
+    const hasCreatorsCredentials = creatorsConfigured();
+    return res.json({
+      success: true,
+      data: {
+        amazon: {
+          marketplace: 'amazon.com',
+          associateTagConfigured: Boolean(amazonTag()),
+          creatorsApiConfigured: hasCreatorsCredentials,
+          productSearchAvailable: hasCreatorsCredentials && process.env.AMAZON_MOBILE_CONTENT_APPROVED === 'true',
+          note: !hasCreatorsCredentials ? 'Creators API credentials are not configured. Use the compliant ASIN workflow with original product copy.' : process.env.AMAZON_MOBILE_CONTENT_APPROVED === 'true' ? 'Creators API credentials and mobile-content approval are configured. Verify written approval covers this exact site.' : 'Creators API credentials are configured, but API product content remains disabled until written approval for this mobile-optimized site is documented.',
+        },
+        pinterest: {
+          configured: pinterestConfigured(),
+          connected: connection?.status === 'connected',
+          status: connection?.status || 'disconnected',
+          username: connection?.username || '',
+          accountId: connection?.accountId || '',
+          accessTokenExpiresAt: connection?.accessTokenExpiresAt || null,
+          lastError: connection?.lastError || '',
+        },
+      },
+    });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Unable to load affiliate integration status.' });
+  }
+});
+
+router.post('/pinterest/connect', protect, adminOnly, connectLimiter, async (req, res) => {
+  try {
+    if (!pinterestConfigured()) return res.status(503).json({ success: false, code: 'PINTEREST_NOT_CONFIGURED', message: 'Configure Pinterest app credentials, callback URL and a 32-byte token encryption key in the backend environment.' });
+    const state = crypto.randomBytes(32).toString('hex');
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    await PinterestOAuthState.deleteMany({ createdBy: req.user._id });
+    await PinterestOAuthState.create({
+      stateHash: crypto.createHash('sha256').update(state).digest('hex'),
+      codeVerifierEncrypted: encrypt(verifier),
+      createdBy: req.user._id,
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    });
+    const url = new URL('https://www.pinterest.com/oauth/');
+    url.searchParams.set('client_id', process.env.PINTEREST_CLIENT_ID);
+    url.searchParams.set('redirect_uri', process.env.PINTEREST_REDIRECT_URI);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', pinterestScopes.join(','));
+    url.searchParams.set('state', state);
+    url.searchParams.set('code_challenge', challenge);
+    url.searchParams.set('code_challenge_method', 'S256');
+    return res.json({ success: true, authorizationUrl: url.toString() });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message || 'Unable to start Pinterest authorization.' });
+  }
+});
+
+router.get('/pinterest/callback', async (req, res) => {
+  const code = String(req.query.code || '').trim();
+  const state = String(req.query.state || '').trim();
+  if (req.query.error || !code || !state) return res.status(400).send('Pinterest authorization was not completed. Return to Sylva Admin and try again.');
+  try {
+    const stateHash = crypto.createHash('sha256').update(state).digest('hex');
+    const record = await PinterestOAuthState.findOneAndDelete({ stateHash }).select('+codeVerifierEncrypted');
+    if (!record || record.expiresAt <= new Date()) return res.status(400).send('Pinterest authorization session expired. Return to Sylva Admin and reconnect.');
+    const verifier = decrypt(record.codeVerifierEncrypted);
+    const credentials = Buffer.from(process.env.PINTEREST_CLIENT_ID + ':' + process.env.PINTEREST_CLIENT_SECRET).toString('base64');
+    const tokenResponse = await fetch('https://api.pinterest.com/v5/oauth/token', {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: process.env.PINTEREST_REDIRECT_URI, code_verifier: verifier }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const token = await tokenResponse.json().catch(() => ({}));
+    if (!tokenResponse.ok || !token.access_token) throw new Error('Pinterest token exchange failed with status ' + tokenResponse.status);
+    const profileResponse = await fetch('https://api.pinterest.com/v5/user_account', { headers: { Authorization: 'Bearer ' + token.access_token }, signal: AbortSignal.timeout(15000) });
+    const profile = await profileResponse.json().catch(() => ({}));
+    await PinterestConnection.findOneAndUpdate({ provider: 'pinterest' }, { $set: {
+      status: 'connected',
+      accountId: String(profile.account_type || ''),
+      username: String(profile.username || ''),
+      accessTokenEncrypted: encrypt(token.access_token),
+      refreshTokenEncrypted: token.refresh_token ? encrypt(token.refresh_token) : '',
+      accessTokenExpiresAt: token.expires_in ? new Date(Date.now() + Number(token.expires_in) * 1000) : null,
+      refreshTokenExpiresAt: token.refresh_token_expires_in ? new Date(Date.now() + Number(token.refresh_token_expires_in) * 1000) : null,
+      lastConnectedAt: new Date(),
+      lastError: '',
+    } }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
+    const frontend = new URL(process.env.FRONTEND_URL || 'https://www.sylvatechnologies.co.ke');
+    frontend.protocol = 'https:';
+    if (frontend.hostname === 'sylvatechnologies.co.ke') frontend.hostname = 'www.sylvatechnologies.co.ke';
+    frontend.pathname = '/admin/affiliate-centre';
+    frontend.search = '?pinterest=connected';
+    frontend.hash = '';
+    return res.redirect(frontend.toString());
+  } catch (error) {
+    console.error('[Affiliate] Pinterest OAuth callback failed:', error.message);
+    return res.status(502).send('Sylva could not complete Pinterest authorization. Check the Pinterest app settings and callback URL.');
+  }
+});
+
+router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
+  try {
+    const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
+    if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before loading boards.' });
+    const response = await fetch('https://api.pinterest.com/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection) }, signal: AbortSignal.timeout(20000) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return res.status(response.status).json({ success: false, message: 'Pinterest could not load boards.' });
+    return res.json({ success: true, boards: data.items || [], bookmark: data.bookmark || null });
+  } catch (error) {
+    return res.status(502).json({ success: false, message: error.message || 'Unable to load Pinterest boards.' });
+  }
+});
+
+router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, res) => {
+  try {
+    if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
+    if (process.env.AMAZON_MOBILE_CONTENT_APPROVED !== 'true') return res.status(403).json({ success: false, code: 'AMAZON_MOBILE_CONTENT_APPROVAL_REQUIRED', message: 'Amazon Program Content search is disabled until written approval for use on Sylva mobile-optimized site is documented.' });
+    const keywords = String(req.body.keywords || '').trim().slice(0, 120);
+    if (keywords.length < 2) return res.status(400).json({ success: false, message: 'Enter at least two characters to search Amazon.' });
+    const data = await creatorsRequest('searchItems', {
+      keywords,
+      itemCount: 10,
+      resources: ['images.primary.large', 'itemInfo.title', 'itemInfo.features'],
+    });
+    const items = data.searchResult?.items || [];
+    return res.json({ success: true, items: items.map(item => ({
+      asin: item.asin,
+      title: item.itemInfo?.title?.displayValue || '',
+      features: item.itemInfo?.features?.displayValues || [],
+      imageUrl: item.images?.primary?.large?.url || item.images?.primary?.medium?.url || '',
+      amazonUrl: item.detailPageURL || ('https://www.amazon.com/dp/' + item.asin + '?tag=' + encodeURIComponent(amazonTag())),
+    })) });
+  } catch (error) {
+    console.error('[Affiliate] Amazon search failed:', error.message);
+    return res.status(502).json({ success: false, message: error.message || 'Amazon product search failed.' });
+  }
+});
+
+router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, res) => {
+  try {
+    if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
+    const asin = String(req.body.asin || '').trim().toUpperCase();
+    const title = String(req.body.title || '').trim();
+    const description = String(req.body.description || '').trim();
+    const imageUrl = String(req.body.imageUrl || '').trim();
+    const pinterestCreativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
+    if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character ASIN.' });
+    if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Add original promotional title text. Do not copy Amazon catalogue content.' });
+    if (!imageUrl) return res.status(400).json({ success: false, message: 'Add an original image you own or are licensed to use.' });
+    let image;
+    try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
+    if (image.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Image URLs must use HTTPS.' });
+    const data = await creatorsRequest('getItems', { itemIds: [asin], itemIdType: 'ASIN', resources: [] });
+    const item = data.itemsResult?.items?.[0];
+    if (!item) return res.status(404).json({ success: false, message: 'Amazon did not return this ASIN for your Associates account.' });
+    const amazonUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(amazonTag()));
+    const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
+      title, description, imageUrl, pinterestCreativeUrl, amazonUrl, associateTag: amazonTag(), status: 'ready', createdBy: req.user._id,
+    } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    return res.status(201).json({ success: true, product, message: 'ASIN verified and your original affiliate recommendation saved.' });
+  } catch (error) {
+    console.error('[Affiliate] Amazon import failed:', error.message);
+    return res.status(502).json({ success: false, message: error.message || 'Unable to verify this Amazon ASIN.' });
+  }
+});
+
+router.post('/amazon/products', protect, adminOnly, async (req, res) => {
+  try {
+    const asin = String(req.body.asin || '').trim().toUpperCase();
+    const title = String(req.body.title || '').trim();
+    const description = String(req.body.description || '').trim();
+    const imageUrl = String(req.body.imageUrl || '').trim();
+    const pinterestCreativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
+    if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character Amazon ASIN.' });
+    if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Enter a product title of up to 200 characters.' });
+    if (!amazonTag()) return res.status(503).json({ success: false, code: 'AMAZON_ASSOCIATE_TAG_MISSING', message: 'Set AMAZON_ASSOCIATE_TAG in the backend environment before creating affiliate links.' });
+    if (imageUrl) {
+      let image;
+      try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
+      if (image.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Image URLs must use HTTPS.' });
+    }
+    const amazonUrl = new URL('/dp/' + asin, 'https://www.amazon.com');
+    amazonUrl.searchParams.set('tag', amazonTag());
+    const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
+      title, description, imageUrl, pinterestCreativeUrl, amazonUrl: amazonUrl.toString(), associateTag: amazonTag(), status: imageUrl ? 'ready' : 'draft', createdBy: req.user._id,
+    } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    return res.status(201).json({ success: true, product, message: 'Affiliate product saved. This is an affiliate recommendation, not Sylva-owned inventory.' });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ success: false, message: 'This ASIN is already registered.' });
+    return res.status(500).json({ success: false, message: 'Unable to save the affiliate product.' });
+  }
+});
+
+router.get('/amazon/products', protect, adminOnly, async (req, res) => {
+  try {
+    const products = await AffiliateProduct.find({ status: { $ne: 'archived' } }).sort({ updatedAt: -1 }).limit(100).lean();
+    return res.json({ success: true, products });
+  } catch { return res.status(500).json({ success: false, message: 'Unable to load affiliate products.' }); }
+});
+
+router.patch('/amazon/products/:id/pinterest-creative', protect, adminOnly, async (req, res) => {
+  try {
+    const creativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
+    let parsed;
+    try { parsed = new URL(creativeUrl); } catch { return res.status(400).json({ success: false, message: 'Enter a valid original creative URL.' }); }
+    if (parsed.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest creative URLs must use HTTPS.' });
+    const product = await AffiliateProduct.findByIdAndUpdate(req.params.id, { $set: { pinterestCreativeUrl: creativeUrl } }, { new: true, runValidators: true });
+    if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
+    return res.json({ success: true, product, message: 'Pinterest creative saved.' });
+  } catch { return res.status(500).json({ success: false, message: 'Unable to save Pinterest creative.' }); }
+});
+
+router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter, async (req, res) => {
+  try {
+    const product = await AffiliateProduct.findById(req.params.id);
+    if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
+    const boardId = String(req.body.boardId || '').trim();
+    if (!boardId) return res.status(400).json({ success: false, message: 'Select a Pinterest board.' });
+    if (!product.pinterestCreativeUrl) return res.status(400).json({ success: false, message: 'Add an original Pinterest creative URL. Amazon catalogue images are not reused for off-Amazon Pins.' });
+    if (!validAmazonUrl(product.amazonUrl) || !product.amazonUrl.includes('tag=' + encodeURIComponent(amazonTag()))) return res.status(400).json({ success: false, message: 'The Amazon destination link is invalid or missing the configured Associate tag.' });
+    const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
+    if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
+    const description = (String(req.body.description || product.description || '') + '\n\n#CommissionsEarned').trim().slice(0, 800);
+    const response = await fetch('https://api.pinterest.com/v5/pins', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: product.amazonUrl, media_source: { source_type: 'image_url', url: product.pinterestCreativeUrl } }),
+      signal: AbortSignal.timeout(25000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      product.pinterest.status = 'failed';
+      product.pinterest.lastError = 'Pinterest API rejected the Pin (HTTP ' + response.status + ').';
+      await product.save();
+      return res.status(502).json({ success: false, message: 'Pinterest could not publish this Pin. Check the image URL, board permissions and API access.' });
+    }
+    product.pinterest = { boardId, pinId: data.id || '', pinUrl: data.id ? 'https://www.pinterest.com/pin/' + data.id + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
+    product.status = 'published';
+    await product.save();
+    return res.json({ success: true, product, pin: data });
+  } catch (error) {
+    return res.status(502).json({ success: false, message: error.message || 'Unable to publish Pinterest Pin.' });
+  }
+});
+
+router.post('/pinterest/disconnect', protect, adminOnly, async (req, res) => {
+  try {
+    await PinterestConnection.findOneAndUpdate({ provider: 'pinterest' }, { $set: { status: 'disconnected', accessTokenEncrypted: '', refreshTokenEncrypted: '', accessTokenExpiresAt: null, refreshTokenExpiresAt: null } }, { upsert: true, setDefaultsOnInsert: true });
+    return res.json({ success: true, message: 'Pinterest disconnected.' });
+  } catch { return res.status(500).json({ success: false, message: 'Unable to disconnect Pinterest.' }); }
+});
+
+module.exports = router;

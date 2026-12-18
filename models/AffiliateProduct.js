@@ -1,0 +1,27 @@
+const mongoose = require('mongoose');
+
+const affiliateProductSchema = new mongoose.Schema({
+  source: { type: String, enum: ['amazon-us'], default: 'amazon-us', immutable: true },
+  asin: { type: String, required: true, trim: true, uppercase: true, match: /^[A-Z0-9]{10}$/ },
+  title: { type: String, required: true, trim: true, maxlength: 200 },
+  description: { type: String, default: '', trim: true, maxlength: 2000 },
+  imageUrl: { type: String, default: '', trim: true, maxlength: 2048 },
+  pinterestCreativeUrl: { type: String, default: '', trim: true, maxlength: 2048 },
+  amazonUrl: { type: String, required: true, trim: true, maxlength: 2048 },
+  associateTag: { type: String, required: true, trim: true },
+  status: { type: String, enum: ['draft', 'ready', 'published', 'archived'], default: 'draft' },
+  pinterest: {
+    boardId: { type: String, default: '' },
+    pinId: { type: String, default: '' },
+    pinUrl: { type: String, default: '' },
+    publishedAt: { type: Date, default: null },
+    status: { type: String, enum: ['not_published', 'published', 'failed'], default: 'not_published' },
+    lastError: { type: String, default: '' },
+  },
+  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+}, { timestamps: true });
+
+affiliateProductSchema.index({ asin: 1 }, { unique: true });
+affiliateProductSchema.index({ status: 1, createdAt: -1 });
+
+module.exports = mongoose.models.AffiliateProduct || mongoose.model('AffiliateProduct', affiliateProductSchema);
