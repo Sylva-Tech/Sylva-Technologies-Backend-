@@ -151,12 +151,9 @@ router.post('/pinterest/connect', protect, adminOnly, connectLimiter, async (req
   try {
     if (!pinterestConfigured()) return res.status(503).json({ success: false, code: 'PINTEREST_NOT_CONFIGURED', message: 'Configure Pinterest app credentials, callback URL and a 32-byte token encryption key in the backend environment.' });
     const state = crypto.randomBytes(32).toString('hex');
-    const verifier = crypto.randomBytes(32).toString('base64url');
-    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
     await PinterestOAuthState.deleteMany({ createdBy: req.user._id });
     await PinterestOAuthState.create({
       stateHash: crypto.createHash('sha256').update(state).digest('hex'),
-      codeVerifierEncrypted: encrypt(verifier),
       createdBy: req.user._id,
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     });
@@ -166,8 +163,6 @@ router.post('/pinterest/connect', protect, adminOnly, connectLimiter, async (req
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('scope', pinterestScopes.join(','));
     url.searchParams.set('state', state);
-    url.searchParams.set('code_challenge', challenge);
-    url.searchParams.set('code_challenge_method', 'S256');
     return res.json({ success: true, authorizationUrl: url.toString() });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message || 'Unable to start Pinterest authorization.' });
@@ -180,14 +175,13 @@ router.get('/pinterest/callback', async (req, res) => {
   if (req.query.error || !code || !state) return res.status(400).send('Pinterest authorization was not completed. Return to Sylva Admin and try again.');
   try {
     const stateHash = crypto.createHash('sha256').update(state).digest('hex');
-    const record = await PinterestOAuthState.findOneAndDelete({ stateHash }).select('+codeVerifierEncrypted');
+    const record = await PinterestOAuthState.findOneAndDelete({ stateHash });
     if (!record || record.expiresAt <= new Date()) return res.status(400).send('Pinterest authorization session expired. Return to Sylva Admin and reconnect.');
-    const verifier = decrypt(record.codeVerifierEncrypted);
     const credentials = Buffer.from(process.env.PINTEREST_CLIENT_ID + ':' + process.env.PINTEREST_CLIENT_SECRET).toString('base64');
     const tokenResponse = await fetch('https://api.pinterest.com/v5/oauth/token', {
       method: 'POST',
       headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: process.env.PINTEREST_REDIRECT_URI, code_verifier: verifier }),
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: process.env.PINTEREST_REDIRECT_URI }),
       signal: AbortSignal.timeout(20000),
     });
     const token = await tokenResponse.json().catch(() => ({}));
@@ -196,7 +190,7 @@ router.get('/pinterest/callback', async (req, res) => {
     const profile = await profileResponse.json().catch(() => ({}));
     await PinterestConnection.findOneAndUpdate({ provider: 'pinterest' }, { $set: {
       status: 'connected',
-      accountId: String(profile.account_type || ''),
+      accountId: String(profile.id || ''),
       username: String(profile.username || ''),
       accessTokenEncrypted: encrypt(token.access_token),
       refreshTokenEncrypted: token.refresh_token ? encrypt(token.refresh_token) : '',
