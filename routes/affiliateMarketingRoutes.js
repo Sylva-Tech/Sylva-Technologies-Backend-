@@ -256,6 +256,7 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
     const title = String(req.body.title || '').trim();
     const description = String(req.body.description || '').trim();
     const imageUrl = String(req.body.imageUrl || '').trim();
+    const pinterestCreativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
     if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character Amazon ASIN.' });
     if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Enter a product title of up to 200 characters.' });
     if (!amazonTag()) return res.status(503).json({ success: false, code: 'AMAZON_ASSOCIATE_TAG_MISSING', message: 'Set AMAZON_ASSOCIATE_TAG in the backend environment before creating affiliate links.' });
@@ -267,7 +268,7 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
     const amazonUrl = new URL('/dp/' + asin, 'https://www.amazon.com');
     amazonUrl.searchParams.set('tag', amazonTag());
     const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
-      title, description, imageUrl, amazonUrl: amazonUrl.toString(), associateTag: amazonTag(), status: imageUrl ? 'ready' : 'draft', createdBy: req.user._id,
+      title, description, imageUrl, pinterestCreativeUrl, amazonUrl: amazonUrl.toString(), associateTag: amazonTag(), status: imageUrl ? 'ready' : 'draft', createdBy: req.user._id,
     } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
     return res.status(201).json({ success: true, product, message: 'Affiliate product saved. This is an affiliate recommendation, not Sylva-owned inventory.' });
   } catch (error) {
@@ -289,7 +290,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
     const boardId = String(req.body.boardId || '').trim();
     if (!boardId) return res.status(400).json({ success: false, message: 'Select a Pinterest board.' });
-    if (!product.imageUrl) return res.status(400).json({ success: false, message: 'Add an authorized HTTPS image URL or original creative before publishing.' });
+    if (!product.pinterestCreativeUrl) return res.status(400).json({ success: false, message: 'Add an original Pinterest creative URL. Amazon catalogue images are not reused for off-Amazon Pins.' });
     if (!validAmazonUrl(product.amazonUrl) || !product.amazonUrl.includes('tag=' + encodeURIComponent(amazonTag()))) return res.status(400).json({ success: false, message: 'The Amazon destination link is invalid or missing the configured Associate tag.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
@@ -297,7 +298,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const response = await fetch('https://api.pinterest.com/v5/pins', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + decrypt(connection.accessTokenEncrypted), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: product.amazonUrl, media_source: { source_type: 'image_url', url: product.imageUrl } }),
+      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: product.amazonUrl, media_source: { source_type: 'image_url', url: product.pinterestCreativeUrl } }),
       signal: AbortSignal.timeout(25000),
     });
     const data = await response.json().catch(() => ({}));
