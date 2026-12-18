@@ -6,6 +6,7 @@ const affiliateProductSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true, maxlength: 200 },
   description: { type: String, default: '', trim: true, maxlength: 2000 },
   imageUrl: { type: String, default: '', trim: true, maxlength: 2048 },
+  pinterestCreativeUrl: { type: String, default: '', trim: true, maxlength: 2048 },
   amazonUrl: { type: String, required: true, trim: true, maxlength: 2048 },
   associateTag: { type: String, required: true, trim: true },
   status: { type: String, enum: ['draft', 'ready', 'published', 'archived'], default: 'draft' },
