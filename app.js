@@ -24,6 +24,7 @@ const sellerManagementRoutes = require('./routes/sellerManagementRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const shippingRoutes = require('./routes/shippingRoutes');
 const aliexpressRoutes = require('./routes/aliexpressRoutes');
+const affiliateMarketingRoutes = require('./routes/affiliateMarketingRoutes');
 const aliexpressBuyerApiRoutes = require('./routes/aliexpressBuyerApiRoutes');
 const aliexpressOrderApiRoutes = require('./routes/aliexpressOrderApiRoutes');
 const aliexpressPaymentApiRoutes = require('./routes/aliexpressPaymentApiRoutes');
@@ -448,6 +449,8 @@ app.use('/api/aliexpress/search', aliexpressSearchApiRoutes);
 app.use('/api/aliexpress', aliexpressRoutes);
 
 app.use('/api/aliexpress/fulfillment', aliexpressFulfillmentRoutes);
+
+app.use('/api/affiliate', affiliateMarketingRoutes);
 
 /*
 |--------------------------------------------------------------------------
