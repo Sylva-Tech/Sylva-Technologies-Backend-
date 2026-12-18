@@ -86,6 +86,15 @@ const validAmazonUrl = (value) => {
   } catch { return false; }
 };
 
+router.get('/public/products', async (req, res) => {
+  try {
+    const products = await AffiliateProduct.find({ status: { $in: ['ready', 'published'] } })
+      .select('asin title description imageUrl amazonUrl status updatedAt')
+      .sort({ updatedAt: -1 }).limit(60).lean();
+    return res.json({ success: true, products });
+  } catch { return res.status(500).json({ success: false, message: 'Unable to load affiliate recommendations.' }); }
+});
+
 router.get('/status', protect, adminOnly, async (req, res) => {
   try {
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).lean();
@@ -282,6 +291,18 @@ router.get('/amazon/products', protect, adminOnly, async (req, res) => {
     const products = await AffiliateProduct.find({ status: { $ne: 'archived' } }).sort({ updatedAt: -1 }).limit(100).lean();
     return res.json({ success: true, products });
   } catch { return res.status(500).json({ success: false, message: 'Unable to load affiliate products.' }); }
+});
+
+router.patch('/amazon/products/:id/pinterest-creative', protect, adminOnly, async (req, res) => {
+  try {
+    const creativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
+    let parsed;
+    try { parsed = new URL(creativeUrl); } catch { return res.status(400).json({ success: false, message: 'Enter a valid original creative URL.' }); }
+    if (parsed.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest creative URLs must use HTTPS.' });
+    const product = await AffiliateProduct.findByIdAndUpdate(req.params.id, { $set: { pinterestCreativeUrl: creativeUrl } }, { new: true, runValidators: true });
+    if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
+    return res.json({ success: true, product, message: 'Pinterest creative saved.' });
+  } catch { return res.status(500).json({ success: false, message: 'Unable to save Pinterest creative.' }); }
 });
 
 router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter, async (req, res) => {
