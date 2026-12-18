@@ -33,6 +33,28 @@ const decrypt = (value) => {
   return Buffer.concat([decipher.update(Buffer.from(encryptedHex, 'hex')), decipher.final()]).toString('utf8');
 };
 
+async function getPinterestAccessToken(connection) {
+  if (connection.accessTokenExpiresAt && connection.accessTokenExpiresAt.getTime() > Date.now() + 60000) {
+    return decrypt(connection.accessTokenEncrypted);
+  }
+  if (!connection.refreshTokenEncrypted) throw new Error('Pinterest access token expired. Reconnect the Pinterest account.');
+  const credentials = Buffer.from(process.env.PINTEREST_CLIENT_ID + ':' + process.env.PINTEREST_CLIENT_SECRET).toString('base64');
+  const response = await fetch('https://api.pinterest.com/v5/oauth/token', {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: decrypt(connection.refreshTokenEncrypted) }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) throw new Error('Pinterest token refresh failed. Reconnect Pinterest in Sylva Admin.');
+  connection.accessTokenEncrypted = encrypt(data.access_token);
+  if (data.refresh_token) connection.refreshTokenEncrypted = encrypt(data.refresh_token);
+  connection.accessTokenExpiresAt = data.expires_in ? new Date(Date.now() + Number(data.expires_in) * 1000) : null;
+  if (data.refresh_token_expires_in) connection.refreshTokenExpiresAt = new Date(Date.now() + Number(data.refresh_token_expires_in) * 1000);
+  await connection.save();
+  return data.access_token;
+}
+
 const pinterestConfigured = () => Boolean(
   process.env.PINTEREST_CLIENT_ID &&
   process.env.PINTEREST_CLIENT_SECRET &&
@@ -200,7 +222,7 @@ router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
   try {
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before loading boards.' });
-    const response = await fetch('https://api.pinterest.com/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + decrypt(connection.accessTokenEncrypted) }, signal: AbortSignal.timeout(20000) });
+    const response = await fetch('https://api.pinterest.com/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection) }, signal: AbortSignal.timeout(20000) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) return res.status(response.status).json({ success: false, message: 'Pinterest could not load boards.' });
     return res.json({ success: true, boards: data.items || [], bookmark: data.bookmark || null });
