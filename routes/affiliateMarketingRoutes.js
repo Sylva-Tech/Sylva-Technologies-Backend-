@@ -40,6 +40,45 @@ const pinterestConfigured = () => Boolean(
   /^[a-f0-9]{64}$/i.test(process.env.PINTEREST_TOKEN_ENCRYPTION_KEY || '')
 );
 const amazonTag = () => String(process.env.AMAZON_ASSOCIATE_TAG || '').trim();
+let creatorsToken = '';
+let creatorsTokenExpiresAt = 0;
+const creatorsConfigured = () => Boolean(process.env.AMAZON_CREATORS_CREDENTIAL_ID && process.env.AMAZON_CREATORS_CREDENTIAL_SECRET && process.env.AMAZON_CREATORS_CREDENTIAL_VERSION && amazonTag());
+async function getCreatorsToken() {
+  if (creatorsToken && Date.now() < creatorsTokenExpiresAt - 60000) return creatorsToken;
+  const response = await fetch('https://api.amazon.com/auth/o2/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      grant_type: 'client_credentials',
+      client_id: process.env.AMAZON_CREATORS_CREDENTIAL_ID,
+      client_secret: process.env.AMAZON_CREATORS_CREDENTIAL_SECRET,
+      scope: 'creatorsapi::default',
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) throw new Error('Amazon Creators API authentication failed (HTTP ' + response.status + '). Confirm credential version 3.1 and API entitlement.');
+  creatorsToken = data.access_token;
+  creatorsTokenExpiresAt = Date.now() + Number(data.expires_in || 3600) * 1000;
+  return creatorsToken;
+}
+async function creatorsRequest(path, payload) {
+  const token = await getCreatorsToken();
+  const response = await fetch('https://creatorsapi.amazon/catalog/v1/' + path, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
+      'x-marketplace': 'www.amazon.com',
+    },
+    body: JSON.stringify({ ...payload, marketplace: 'www.amazon.com', partnerTag: amazonTag() }),
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error('Amazon Creators API request failed (HTTP ' + response.status + '). Check API entitlement, credentials and partner tag.');
+  return data;
+}
+
 const validAmazonUrl = (value) => {
   try {
     const url = new URL(value);
@@ -50,7 +89,7 @@ const validAmazonUrl = (value) => {
 router.get('/status', protect, adminOnly, async (req, res) => {
   try {
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).lean();
-    const hasCreatorsCredentials = Boolean(process.env.AMAZON_CREATORS_CREDENTIAL_ID && process.env.AMAZON_CREATORS_CREDENTIAL_SECRET && process.env.AMAZON_CREATORS_CREDENTIAL_VERSION);
+    const hasCreatorsCredentials = creatorsConfigured();
     return res.json({
       success: true,
       data: {
@@ -59,7 +98,7 @@ router.get('/status', protect, adminOnly, async (req, res) => {
           associateTagConfigured: Boolean(amazonTag()),
           creatorsApiConfigured: hasCreatorsCredentials,
           productSearchAvailable: hasCreatorsCredentials,
-          note: hasCreatorsCredentials ? 'Creators API credentials detected. Confirm the account has API entitlement before live requests.' : 'Creators API access is not configured. You can prepare affiliate links using ASINs, but product catalogue search requires approved Creators API credentials.',
+          note: hasCreatorsCredentials ? 'Creators API credentials are configured. Search will verify live API entitlement.' : 'Creators API access is not configured. You can prepare affiliate links using ASINs, but catalogue search requires approved Creators API credentials.',
         },
         pinterest: {
           configured: pinterestConfigured(),
@@ -158,6 +197,56 @@ router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
     return res.json({ success: true, boards: data.items || [], bookmark: data.bookmark || null });
   } catch (error) {
     return res.status(502).json({ success: false, message: error.message || 'Unable to load Pinterest boards.' });
+  }
+});
+
+router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, res) => {
+  try {
+    if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
+    const keywords = String(req.body.keywords || '').trim().slice(0, 120);
+    if (keywords.length < 2) return res.status(400).json({ success: false, message: 'Enter at least two characters to search Amazon.' });
+    const data = await creatorsRequest('searchItems', {
+      keywords,
+      itemCount: 10,
+      resources: ['images.primary.large', 'itemInfo.title', 'itemInfo.features'],
+    });
+    const items = data.searchResult?.items || [];
+    return res.json({ success: true, items: items.map(item => ({
+      asin: item.asin,
+      title: item.itemInfo?.title?.displayValue || '',
+      features: item.itemInfo?.features?.displayValues || [],
+      imageUrl: item.images?.primary?.large?.url || item.images?.primary?.medium?.url || '',
+      amazonUrl: item.detailPageURL || ('https://www.amazon.com/dp/' + item.asin + '?tag=' + encodeURIComponent(amazonTag())),
+    })) });
+  } catch (error) {
+    console.error('[Affiliate] Amazon search failed:', error.message);
+    return res.status(502).json({ success: false, message: error.message || 'Amazon product search failed.' });
+  }
+});
+
+router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, res) => {
+  try {
+    if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
+    const asin = String(req.body.asin || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character ASIN.' });
+    const data = await creatorsRequest('getItems', {
+      itemIds: [asin],
+      itemIdType: 'ASIN',
+      resources: ['images.primary.large', 'itemInfo.title', 'itemInfo.features'],
+    });
+    const item = data.itemsResult?.items?.[0];
+    if (!item) return res.status(404).json({ success: false, message: 'Amazon did not return this product for your Associates account.' });
+    const title = item.itemInfo?.title?.displayValue || '';
+    const imageUrl = item.images?.primary?.large?.url || item.images?.primary?.medium?.url || '';
+    const description = (item.itemInfo?.features?.displayValues || []).slice(0, 5).join(' • ').slice(0, 2000);
+    const amazonUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(amazonTag()));
+    const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
+      title, description, imageUrl, amazonUrl, associateTag: amazonTag(), status: 'ready', createdBy: req.user._id,
+    } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    return res.status(201).json({ success: true, product, message: 'Amazon affiliate product imported. It remains separate from Sylva inventory.' });
+  } catch (error) {
+    console.error('[Affiliate] Amazon import failed:', error.message);
+    return res.status(502).json({ success: false, message: error.message || 'Unable to import this Amazon product.' });
   }
 });
 
