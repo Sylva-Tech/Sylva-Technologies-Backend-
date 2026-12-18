@@ -220,7 +220,7 @@ router.get('/pinterest/callback', async (req, res) => {
 
 router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
   try {
-    const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted');
+    const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before loading boards.' });
     const response = await fetch('https://api.pinterest.com/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection) }, signal: AbortSignal.timeout(20000) });
     const data = await response.json().catch(() => ({}));
@@ -338,12 +338,12 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     if (!boardId) return res.status(400).json({ success: false, message: 'Select a Pinterest board.' });
     if (!product.pinterestCreativeUrl) return res.status(400).json({ success: false, message: 'Add an original Pinterest creative URL. Amazon catalogue images are not reused for off-Amazon Pins.' });
     if (!validAmazonUrl(product.amazonUrl) || !product.amazonUrl.includes('tag=' + encodeURIComponent(amazonTag()))) return res.status(400).json({ success: false, message: 'The Amazon destination link is invalid or missing the configured Associate tag.' });
-    const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted');
+    const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
     const description = (String(req.body.description || product.description || '') + '\n\n#CommissionsEarned').trim().slice(0, 800);
     const response = await fetch('https://api.pinterest.com/v5/pins', {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + decrypt(connection.accessTokenEncrypted), 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection), 'Content-Type': 'application/json' },
       body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: product.amazonUrl, media_source: { source_type: 'image_url', url: product.pinterestCreativeUrl } }),
       signal: AbortSignal.timeout(25000),
     });
