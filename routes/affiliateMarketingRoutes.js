@@ -238,25 +238,27 @@ router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, re
   try {
     if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
     const asin = String(req.body.asin || '').trim().toUpperCase();
+    const title = String(req.body.title || '').trim();
+    const description = String(req.body.description || '').trim();
+    const imageUrl = String(req.body.imageUrl || '').trim();
+    const pinterestCreativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
     if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character ASIN.' });
-    const data = await creatorsRequest('getItems', {
-      itemIds: [asin],
-      itemIdType: 'ASIN',
-      resources: ['images.primary.large', 'itemInfo.title', 'itemInfo.features'],
-    });
+    if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Add original promotional title text. Do not copy Amazon catalogue content.' });
+    if (!imageUrl) return res.status(400).json({ success: false, message: 'Add an original image you own or are licensed to use.' });
+    let image;
+    try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
+    if (image.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Image URLs must use HTTPS.' });
+    const data = await creatorsRequest('getItems', { itemIds: [asin], itemIdType: 'ASIN', resources: [] });
     const item = data.itemsResult?.items?.[0];
-    if (!item) return res.status(404).json({ success: false, message: 'Amazon did not return this product for your Associates account.' });
-    const title = item.itemInfo?.title?.displayValue || '';
-    const imageUrl = item.images?.primary?.large?.url || item.images?.primary?.medium?.url || '';
-    const description = (item.itemInfo?.features?.displayValues || []).slice(0, 5).join(' • ').slice(0, 2000);
+    if (!item) return res.status(404).json({ success: false, message: 'Amazon did not return this ASIN for your Associates account.' });
     const amazonUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(amazonTag()));
     const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
-      title, description, imageUrl, amazonUrl, associateTag: amazonTag(), status: 'ready', createdBy: req.user._id,
+      title, description, imageUrl, pinterestCreativeUrl, amazonUrl, associateTag: amazonTag(), status: 'ready', createdBy: req.user._id,
     } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
-    return res.status(201).json({ success: true, product, message: 'Amazon affiliate product imported. It remains separate from Sylva inventory.' });
+    return res.status(201).json({ success: true, product, message: 'ASIN verified and your original affiliate recommendation saved.' });
   } catch (error) {
     console.error('[Affiliate] Amazon import failed:', error.message);
-    return res.status(502).json({ success: false, message: error.message || 'Unable to import this Amazon product.' });
+    return res.status(502).json({ success: false, message: error.message || 'Unable to verify this Amazon ASIN.' });
   }
 });
 
