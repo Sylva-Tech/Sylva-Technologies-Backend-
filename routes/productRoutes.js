@@ -2630,21 +2630,6 @@ router.put(
   adminOnly,
   async (req, res) => {
     try {
-      /*
-       * TEMPORARY DEBUGGING
-       *
-       * These logs will help us identify exactly
-       * what ID and body are being received when
-       * the admin updates a product.
-       */
-      console.log('====================================');
-      console.log('ADMIN PRODUCT UPDATE DEBUG');
-      console.log('req.params.id:', req.params.id);
-      console.log('req.body._id:', req.body?._id);
-      console.log('req.body.id:', req.body?.id);
-      console.log('req.body:', req.body);
-      console.log('====================================');
-
       const product =
         await Product.findById(
           req.params.id
@@ -2674,21 +2659,12 @@ router.put(
   });
 
 if (
-  duplicate &&
-  duplicate._id.toString() !== product._id.toString()
-) {
-  return res.status(400).json({
-    success: false,
-    message:
-      'Another product already uses this name.',
-  });
-}
-
-        if (duplicate) {
+          duplicate &&
+          duplicate._id.toString() !== product._id.toString()
+        ) {
           return res.status(400).json({
             success: false,
-            message:
-              'Another product already uses this name.',
+            message: 'Another product already uses this name.',
           });
         }
 
@@ -2725,6 +2701,10 @@ if (
         'stock',
         'description',
         'shortDescription',
+        'seoTitle',
+        'seoMetaDescription',
+        'marketingTags',
+        'socialPromoCaption',
         'specifications',
         'featured',
         'flashSale',
@@ -2772,18 +2752,28 @@ if (
       }
 
       /*
-       * Normalize list fields.
+       * Normalize list fields before Mongoose persistence.
        */
-      if (
-        Object.prototype.hasOwnProperty.call(
-          req.body,
-          'keyFeatures'
-        )
-      ) {
-        product.keyFeatures =
-          parseList(
-            req.body.keyFeatures
-          );
+      if (Object.prototype.hasOwnProperty.call(req.body, 'keyFeatures')) {
+        product.keyFeatures = parseList(req.body.keyFeatures);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(req.body, 'marketingTags')) {
+        product.marketingTags = Array.isArray(req.body.marketingTags)
+          ? req.body.marketingTags.map((tag) => String(tag).trim()).filter(Boolean)
+          : String(req.body.marketingTags || '').split(',').map((tag) => tag.trim()).filter(Boolean);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(req.body, 'seoTitle')) {
+        product.seoTitle = String(req.body.seoTitle || '').trim().slice(0, 60);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(req.body, 'seoMetaDescription')) {
+        product.seoMetaDescription = String(req.body.seoMetaDescription || '').trim().slice(0, 155);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(req.body, 'socialPromoCaption')) {
+        product.socialPromoCaption = String(req.body.socialPromoCaption || '').trim().slice(0, 1000);
       }
 
       /*
