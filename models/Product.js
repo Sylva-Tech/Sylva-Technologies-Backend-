@@ -110,6 +110,33 @@ const productSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // Admin-managed search and promotion copy must persist with product edits.
+    seoTitle: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 60,
+    },
+
+    seoMetaDescription: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 155,
+    },
+
+    marketingTags: {
+      type: [String],
+      default: [],
+    },
+
+    socialPromoCaption: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 1000,
+    },
+
     /*
      * Pricing.
      */
