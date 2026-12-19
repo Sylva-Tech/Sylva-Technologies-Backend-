@@ -292,7 +292,7 @@ router.post('/amazon/settings', protect, adminOnly, async (req, res) => {
     await AmazonAffiliateSettings.findOneAndUpdate(
       { key: 'primary' },
       { $set: { associateTag, updatedBy: req.user._id } },
-      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true }
     );
     const generatedProducts = await AffiliateProduct.find({ affiliateLinkSource: 'generated' }).select('_id asin').lean();
     for (const item of generatedProducts) {
