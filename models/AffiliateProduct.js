@@ -16,6 +16,7 @@ const affiliateProductSchema = new mongoose.Schema({
   status: { type: String, enum: ['draft', 'ready', 'published', 'archived'], default: 'draft' },
   pinterest: {
     boardId: { type: String, default: '' },
+    destinationUrl: { type: String, default: '' },
     pinId: { type: String, default: '' },
     pinUrl: { type: String, default: '' },
     publishedAt: { type: Date, default: null },

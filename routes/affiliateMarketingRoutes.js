@@ -423,14 +423,15 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     let parsedPinImage;
     try { parsedPinImage = new URL(pinImageUrl); } catch { return res.status(400).json({ success: false, message: 'The selected Pinterest image URL is invalid.' }); }
     if (parsedPinImage.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest image URLs must use HTTPS.' });
-    if (!validAmazonUrl(product.amazonUrl) || (product.affiliateLinkSource !== 'manual' && (!amazonTag() || !product.amazonUrl.includes('tag=' + encodeURIComponent(amazonTag()))))) return res.status(400).json({ success: false, message: 'The Amazon destination link is invalid or missing the configured Associate tag. Re-save the product with its product-specific Associates link.' });
+    const amazonDestinationUrl = String(product.amazonUrl || '').trim();
+    if (product.source !== 'amazon-us' || !/^[A-Z0-9]{10}$/.test(String(product.asin || '')) || !validAmazonUrl(amazonDestinationUrl) || (product.affiliateLinkSource !== 'manual' && (!amazonTag() || !amazonDestinationUrl.includes('tag=' + encodeURIComponent(amazonTag()))))) return res.status(400).json({ success: false, message: 'This Pin requires a valid Amazon product and its product-specific Associates destination link. Re-save the Amazon product with its Associates link.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
     const description = (String(req.body.description || product.description || '') + '\n\n#CommissionsEarned').trim().slice(0, 800);
     const response = await fetch('https://api.pinterest.com/v5/pins', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: product.amazonUrl, media_source: { source_type: 'image_url', url: pinImageUrl } }),
+      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: amazonDestinationUrl, media_source: { source_type: 'image_url', url: pinImageUrl } }),
       signal: AbortSignal.timeout(25000),
     });
     const data = await response.json().catch(() => ({}));
@@ -440,7 +441,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
       await product.save();
       return res.status(502).json({ success: false, message: 'Pinterest could not publish this Pin. Check the image URL, board permissions and API access.' });
     }
-    product.pinterest = { boardId, pinId: data.id || '', pinUrl: data.id ? 'https://www.pinterest.com/pin/' + data.id + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
+    product.pinterest = { boardId, destinationUrl: amazonDestinationUrl, pinId: data.id || '', pinUrl: data.id ? 'https://www.pinterest.com/pin/' + data.id + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
     product.status = 'published';
     await product.save();
     return res.json({ success: true, product, pin: data });
