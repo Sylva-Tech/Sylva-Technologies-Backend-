@@ -145,7 +145,7 @@ const validAmazonUrl = (value) => Boolean(parseAffiliateUrl(value));
 function prepareAffiliateUrl(value, associateTag) {
   const parsed = parseAffiliateUrl(value);
   if (!parsed) return { valid: false, reason: 'Use an HTTPS Amazon.com, amzn.to or link.amazon URL.' };
-  if (parsed.ready) return { valid: true, url: parsed.url.toString() };
+  if (parsed.ready) return { valid: true, url: String(value).trim() };
   if (!associateTag) return { valid: false, reason: 'This Amazon.com link has no tag=. Paste the exact SiteStripe link or configure the Associates tracking ID.' };
   const original = String(value).trim();
   const separator = original.includes('?') ? (/[?&]$/.test(original) ? '' : '&') : '?';
