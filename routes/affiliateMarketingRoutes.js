@@ -6,6 +6,7 @@ const multer = require('multer');
 const cloudinary = require('../config/cloudinary');
 const { protect, adminOnly } = require('../middleware/authMiddleware');
 const AffiliateProduct = require('../models/AffiliateProduct');
+const AmazonAffiliateSettings = require('../models/AmazonAffiliateSettings');
 const PinterestConnection = require('../models/PinterestConnection');
 const PinterestOAuthState = require('../models/PinterestOAuthState');
 
@@ -86,10 +87,13 @@ const pinterestConfigured = () => Boolean(
   process.env.PINTEREST_REDIRECT_URI &&
   /^[a-f0-9]{64}$/i.test(process.env.PINTEREST_TOKEN_ENCRYPTION_KEY || '')
 );
-const amazonTag = () => String(process.env.AMAZON_ASSOCIATE_TAG || '').trim();
+const amazonTag = async () => {
+  const settings = await AmazonAffiliateSettings.findOne({ key: 'primary' }).lean();
+  return String(settings?.associateTag || process.env.AMAZON_ASSOCIATE_TAG || '').trim();
+};
 let creatorsToken = '';
 let creatorsTokenExpiresAt = 0;
-const creatorsConfigured = () => Boolean(process.env.AMAZON_CREATORS_CREDENTIAL_ID && process.env.AMAZON_CREATORS_CREDENTIAL_SECRET && process.env.AMAZON_CREATORS_CREDENTIAL_VERSION && amazonTag());
+const creatorsConfigured = async () => Boolean(process.env.AMAZON_CREATORS_CREDENTIAL_ID && process.env.AMAZON_CREATORS_CREDENTIAL_SECRET && process.env.AMAZON_CREATORS_CREDENTIAL_VERSION && await amazonTag());
 async function getCreatorsToken() {
   if (creatorsToken && Date.now() < creatorsTokenExpiresAt - 60000) return creatorsToken;
   const response = await fetch('https://api.amazon.com/auth/o2/token', {
@@ -118,7 +122,7 @@ async function creatorsRequest(path, payload) {
       'Content-Type': 'application/json',
       'x-marketplace': 'www.amazon.com',
     },
-    body: JSON.stringify({ ...payload, marketplace: 'www.amazon.com', partnerTag: amazonTag() }),
+    body: JSON.stringify({ ...payload, marketplace: 'www.amazon.com', partnerTag: await amazonTag() }),
     signal: AbortSignal.timeout(25000),
   });
   const data = await response.json().catch(() => ({}));
@@ -172,13 +176,15 @@ router.get('/public/products', async (req, res) => {
 router.get('/status', protect, adminOnly, async (req, res) => {
   try {
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).lean();
-    const hasCreatorsCredentials = creatorsConfigured();
+    const associateTag = await amazonTag();
+    const hasCreatorsCredentials = await creatorsConfigured();
     return res.json({
       success: true,
       data: {
         amazon: {
           marketplace: 'amazon.com',
-          associateTagConfigured: Boolean(amazonTag()),
+          associateTagConfigured: Boolean(associateTag),
+          associateTag,
           creatorsApiConfigured: hasCreatorsCredentials,
           productSearchAvailable: hasCreatorsCredentials && process.env.AMAZON_MOBILE_CONTENT_APPROVED === 'true',
           note: !hasCreatorsCredentials ? 'Creators API credentials are not configured. Use the compliant ASIN workflow with original product copy.' : process.env.AMAZON_MOBILE_CONTENT_APPROVED === 'true' ? 'Creators API credentials and mobile-content approval are configured. Verify written approval covers this exact site.' : 'Creators API credentials are configured, but API product content remains disabled until written approval for this mobile-optimized site is documented.',
@@ -277,9 +283,27 @@ router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
   }
 });
 
+router.post('/amazon/settings', protect, adminOnly, async (req, res) => {
+  try {
+    const associateTag = String(req.body.associateTag || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(associateTag)) {
+      return res.status(400).json({ success: false, message: 'Enter a valid Amazon Associates tracking ID (letters, numbers, hyphens or underscores only).' });
+    }
+    await AmazonAffiliateSettings.findOneAndUpdate(
+      { key: 'primary' },
+      { $set: { associateTag, updatedBy: req.user._id } },
+      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+    );
+    return res.json({ success: true, associateTag, message: 'Amazon Associates tracking ID saved. New generated links will use this ID.' });
+  } catch (error) {
+    console.error('[Affiliate] Amazon Associates settings save failed:', error);
+    return res.status(500).json({ success: false, message: 'Unable to save the Amazon Associates tracking ID.' });
+  }
+});
+
 router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, res) => {
   try {
-    if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
+    if (!await creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
     if (process.env.AMAZON_MOBILE_CONTENT_APPROVED !== 'true') return res.status(403).json({ success: false, code: 'AMAZON_MOBILE_CONTENT_APPROVAL_REQUIRED', message: 'Amazon Program Content search is disabled until written approval for use on Sylva mobile-optimized site is documented.' });
     const keywords = String(req.body.keywords || '').trim().slice(0, 120);
     if (keywords.length < 2) return res.status(400).json({ success: false, message: 'Enter at least two characters to search Amazon.' });
@@ -294,7 +318,7 @@ router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, re
       title: item.itemInfo?.title?.displayValue || '',
       features: item.itemInfo?.features?.displayValues || [],
       imageUrl: item.images?.primary?.large?.url || item.images?.primary?.medium?.url || '',
-      amazonUrl: item.detailPageURL || ('https://www.amazon.com/dp/' + item.asin + '?tag=' + encodeURIComponent(amazonTag())),
+      amazonUrl: item.detailPageURL || ('https://www.amazon.com/dp/' + item.asin + '?tag=' + encodeURIComponent(await amazonTag())),
     })) });
   } catch (error) {
     console.error('[Affiliate] Amazon search failed:', error.message);
@@ -320,9 +344,10 @@ router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, re
     const data = await creatorsRequest('getItems', { itemIds: [asin], itemIdType: 'ASIN', resources: [] });
     const item = data.itemsResult?.items?.[0];
     if (!item) return res.status(404).json({ success: false, message: 'Amazon did not return this ASIN for your Associates account.' });
-    const amazonUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(amazonTag()));
+    const tag = await amazonTag();
+    const amazonUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(tag));
     const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
-      title, description, imageUrl, pinterestCreativeUrl, amazonUrl, associateTag: amazonTag(), status: 'ready', createdBy: req.user._id,
+      title, description, imageUrl, pinterestCreativeUrl, amazonUrl, associateTag: tag, status: 'ready', createdBy: req.user._id,
     } }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
     return res.status(201).json({ success: true, product, message: 'ASIN verified and your original affiliate recommendation saved.' });
   } catch (error) {
@@ -366,7 +391,7 @@ router.post('/amazon/products/bulk', protect, adminOnly, async (req, res) => {
         }
         const update = {
           title, description, imageUrl, amazonUrl: affiliateUrl, affiliateLinkSource: 'manual',
-          associateTag: amazonTag(), rowCode, fulfillmentStatus,
+          associateTag: await amazonTag(), rowCode, fulfillmentStatus,
           fulfillmentVerifiedAt: fulfillmentStatus === 'amazon' ? new Date() : null,
           sellerName: String(row.sellerName || '').trim().slice(0, 120),
           manualPrice: priceValue, manualDiscountPrice: discountValue, manualPriceCurrency: currency,
@@ -408,7 +433,8 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
     if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character Amazon ASIN.' });
     if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Enter a product title of up to 200 characters.' });
     if (suppliedAffiliateUrl && !validAmazonUrl(suppliedAffiliateUrl)) return res.status(400).json({ success: false, message: 'Use a valid HTTPS Amazon affiliate link, including an Amazon short link such as link.amazon or amzn.to.' });
-    if (!suppliedAffiliateUrl && !amazonTag()) return res.status(503).json({ success: false, code: 'AMAZON_ASSOCIATE_TAG_MISSING', message: 'Set AMAZON_ASSOCIATE_TAG or provide the product-specific affiliate link generated in Amazon Associates.' });
+    const associateTag = await amazonTag();
+    if (!suppliedAffiliateUrl && !associateTag) return res.status(503).json({ success: false, code: 'AMAZON_ASSOCIATE_TAG_MISSING', message: 'Set AMAZON_ASSOCIATE_TAG or provide the product-specific affiliate link generated in Amazon Associates.' });
     if (imageUrl) {
       let image;
       try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
@@ -422,12 +448,12 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
       if (duplicateCode) return res.status(409).json({ success: false, message: 'Row code is already assigned to another Amazon product.' });
     }
     const generatedUrl = new URL('/dp/' + asin, 'https://www.amazon.com');
-    if (amazonTag()) generatedUrl.searchParams.set('tag', amazonTag());
+    if (associateTag) generatedUrl.searchParams.set('tag', associateTag);
     const amazonUrl = suppliedAffiliateUrl || generatedUrl.toString();
     const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
       title, description, imageUrl, pinterestCreativeUrl, amazonUrl,
       affiliateLinkSource: suppliedAffiliateUrl ? 'manual' : 'generated',
-      associateTag: amazonTag(),
+      associateTag,
       rowCode: rowCode || undefined,
       manualPrice, manualDiscountPrice, manualPriceCurrency,
       manualPriceUpdatedAt: manualPrice !== null || manualDiscountPrice !== null ? new Date() : null,
@@ -487,7 +513,7 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
     product.imageUrl = imageUrl;
     product.amazonUrl = affiliateUrl;
     if (affiliateUrlChanged) product.affiliateLinkSource = 'manual';
-    product.associateTag = amazonTag();
+    product.associateTag = await amazonTag();
     product.fulfillmentStatus = fulfillmentStatus;
     product.fulfillmentVerifiedAt = fulfillmentStatus === 'amazon' ? (product.fulfillmentVerifiedAt || new Date()) : null;
     product.sellerName = sellerName;
@@ -584,7 +610,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     try { parsedPinImage = new URL(pinImageUrl); } catch { return res.status(400).json({ success: false, message: 'The selected Pinterest image URL is invalid.' }); }
     if (parsedPinImage.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest image URLs must use HTTPS.' });
     const amazonDestinationUrl = String(product.amazonUrl || '').trim();
-    if (product.source !== 'amazon-us' || !/^[A-Z0-9]{10}$/.test(String(product.asin || '')) || !validAmazonUrl(amazonDestinationUrl) || (product.affiliateLinkSource !== 'manual' && (!amazonTag() || !amazonDestinationUrl.includes('tag=' + encodeURIComponent(amazonTag()))))) return res.status(400).json({ success: false, message: 'This Pin requires a valid Amazon product and its product-specific Associates destination link. Re-save the Amazon product with its Associates link.' });
+    if (product.source !== 'amazon-us' || !/^[A-Z0-9]{10}$/.test(String(product.asin || '')) || !validAmazonUrl(amazonDestinationUrl) || (product.affiliateLinkSource !== 'manual' && (!await amazonTag() || !amazonDestinationUrl.includes('tag=' + encodeURIComponent(await amazonTag()))))) return res.status(400).json({ success: false, message: 'This Pin requires a valid Amazon product and its product-specific Associates destination link. Re-save the Amazon product with its Associates link.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
     // Generate product-specific metadata. The Amazon SiteStripe/Associates URL
