@@ -31,6 +31,10 @@ const aliexpressPaymentApiRoutes = require('./routes/aliexpressPaymentApiRoutes'
 const aliexpressSearchApiRoutes = require('./routes/aliexpressSearchApiRoutes');
 const aliexpressFulfillmentRoutes = require('./routes/aliexpressFulfillmentRoutes');
 const catalogueAIRoutes = require('./routes/catalogueAIRoutes');
+const marketingStudioRoutes = require('./routes/marketingStudioRoutes');
+const metaFacebookRoutes = require('./routes/metaFacebookRoutes');
+const marketingInboxRoutes = require('./routes/marketingInboxRoutes');
+const marketingTikTokRoutes = require('./routes/marketingTikTokRoutes');
 const sylvaAIRemoteWorkerRoutes = require('./routes/sylvaAIRemoteWorkerRoutes');
 const {
   cloudflareOriginGuard,
@@ -436,6 +440,10 @@ app.use(
 );
 
 app.use('/api/catalogue-ai', catalogueAIRoutes);
+app.use('/api/marketing-studio', marketingStudioRoutes);
+app.use('/api/marketing-inbox', marketingInboxRoutes);
+app.use('/api/marketing-tiktok', marketingTikTokRoutes);
+app.use('/api/meta/facebook', metaFacebookRoutes);
 app.use('/api/internal/sylva-ai-worker', sylvaAIRemoteWorkerRoutes);
 
 app.use('/api/aliexpress', aliexpressBuyerApiRoutes);
