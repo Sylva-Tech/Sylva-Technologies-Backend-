@@ -402,7 +402,7 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
     product.description = description;
     product.imageUrl = imageUrl;
     product.amazonUrl = affiliateUrl;
-    product.affiliateLinkSource = 'manual';
+    product.affiliateLinkSource = affiliateUrl === product.amazonUrl ? product.affiliateLinkSource : 'manual';
     product.associateTag = amazonTag();
     product.fulfillmentStatus = fulfillmentStatus;
     product.fulfillmentVerifiedAt = fulfillmentStatus === 'amazon' ? (product.fulfillmentVerifiedAt || new Date()) : null;
