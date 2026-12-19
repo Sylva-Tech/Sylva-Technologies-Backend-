@@ -478,11 +478,23 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     if (product.source !== 'amazon-us' || !/^[A-Z0-9]{10}$/.test(String(product.asin || '')) || !validAmazonUrl(amazonDestinationUrl) || (product.affiliateLinkSource !== 'manual' && (!amazonTag() || !amazonDestinationUrl.includes('tag=' + encodeURIComponent(amazonTag()))))) return res.status(400).json({ success: false, message: 'This Pin requires a valid Amazon product and its product-specific Associates destination link. Re-save the Amazon product with its Associates link.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
-    const description = (String(req.body.description || product.description || '') + '\n\n#CommissionsEarned').trim().slice(0, 800);
+    // Build Pinterest metadata from this Amazon affiliate product only. Keep the
+    // required affiliate disclosure inside Pinterest's 800-character limit.
+    const baseDescription = String(req.body.description || product.description || product.title || '').trim();
+    const affiliateDisclosure = '#CommissionsEarned';
+    const description = (baseDescription.slice(0, 800 - affiliateDisclosure.length - 2) + '\n\n' + affiliateDisclosure).trim();
+    const altText = (String(product.title || 'Amazon product') + ' product image').slice(0, 500);
     const response = await fetch('https://api.pinterest.com/v5/pins', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: amazonDestinationUrl, media_source: { source_type: 'image_url', url: pinImageUrl } }),
+      body: JSON.stringify({
+        board_id: boardId,
+        title: String(product.title || '').slice(0, 100),
+        description,
+        alt_text: altText,
+        link: amazonDestinationUrl,
+        media_source: { source_type: 'image_url', url: pinImageUrl },
+      }),
       signal: AbortSignal.timeout(25000),
     });
     const data = await response.json().catch(() => ({}));
