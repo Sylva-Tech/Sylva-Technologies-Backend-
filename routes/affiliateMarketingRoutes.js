@@ -148,8 +148,11 @@ function prepareAffiliateUrl(value, associateTag) {
   if (parsed.ready) return { valid: true, url: String(value).trim() };
   if (!associateTag) return { valid: false, reason: 'This Amazon.com link has no tag=. Paste the exact SiteStripe link or configure the Associates tracking ID.' };
   const original = String(value).trim();
-  const separator = original.includes('?') ? (/[?&]$/.test(original) ? '' : '&') : '?';
-  return { valid: true, url: original + separator + 'tag=' + encodeURIComponent(associateTag), appendedTag: true };
+  const hashIndex = original.indexOf('#');
+  const base = hashIndex >= 0 ? original.slice(0, hashIndex) : original;
+  const fragment = hashIndex >= 0 ? original.slice(hashIndex) : '';
+  const separator = base.includes('?') ? (/[?&]$/.test(base) ? '' : '&') : '?';
+  return { valid: true, url: base + separator + 'tag=' + encodeURIComponent(associateTag) + fragment, appendedTag: true };
 }
 
 const extractAmazonAsin = (value) => {
@@ -374,7 +377,7 @@ router.post('/amazon/products/bulk', protect, adminOnly, async (req, res) => {
     for (let index = 0; index < rows.length; index += 1) {
       const row = rows[index] || {};
       try {
-        const asin = extractAmazonAsin(row.asin || row.affiliateUrl || row.amazonUrl);
+        const asin = extractAmazonAsin(row.asin || row.affiliateUrl || row.amazonUrl || row.affiliate_url || row.sitestripe_link);
         const title = String(row.title || row.name || '').trim();
         const description = String(row.description || '').trim();
         const imageUrl = String(row.imageUrl || row.imageLink || '').trim();
