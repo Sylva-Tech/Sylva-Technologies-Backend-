@@ -331,6 +331,64 @@ router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, re
   }
 });
 
+router.post('/amazon/products/bulk', protect, adminOnly, async (req, res) => {
+  try {
+    const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    if (!rows.length || rows.length > 200) return res.status(400).json({ success: false, message: 'Upload between 1 and 200 spreadsheet rows at a time.' });
+    const results = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index] || {};
+      try {
+        const asin = extractAmazonAsin(row.asin || row.affiliateUrl || row.amazonUrl);
+        const title = String(row.title || row.name || '').trim();
+        const description = String(row.description || '').trim();
+        const imageUrl = String(row.imageUrl || row.imageLink || '').trim();
+        const affiliateUrl = String(row.affiliateUrl || row.amazonUrl || '').trim();
+        const rowCode = String(row.rowCode || row.code || (asin ? 'AMZ-' + asin : '')).trim().slice(0, 64);
+        const fulfillmentStatus = ['amazon', 'seller', 'unknown'].includes(row.fulfillmentStatus) ? row.fulfillmentStatus : 'unknown';
+        const currency = String(row.currency || 'USD').trim().toUpperCase();
+        const priceValue = row.price === '' || row.price == null ? null : Number(row.price);
+        const discountValue = row.discountPrice === '' || row.discountPrice == null ? null : Number(row.discountPrice);
+        if (!asin) throw new Error('A valid 10-character ASIN or Amazon product URL is required.');
+        if (!title || title.length > 200) throw new Error('Product name is required and must be 200 characters or fewer.');
+        if (!validAmazonUrl(affiliateUrl)) throw new Error('A valid product-specific HTTPS Amazon Associates link is required.');
+        if (imageUrl) {
+          let parsedImage;
+          try { parsedImage = new URL(imageUrl); } catch { throw new Error('Image link is invalid.'); }
+          if (parsedImage.protocol !== 'https:') throw new Error('Image links must use HTTPS.');
+        }
+        if (priceValue !== null && (!Number.isFinite(priceValue) || priceValue < 0)) throw new Error('Price must be a non-negative number.');
+        if (discountValue !== null && (!Number.isFinite(discountValue) || discountValue < 0)) throw new Error('Discount price must be a non-negative number.');
+        if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Currency must be a 3-letter ISO code such as USD.');
+        if (rowCode) {
+          const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: { $ne: asin } }).select('_id').lean();
+          if (duplicateCode) throw new Error('Row code is already assigned to another Amazon product.');
+        }
+        const update = {
+          title, description, imageUrl, amazonUrl: affiliateUrl, affiliateLinkSource: 'manual',
+          associateTag: amazonTag(), rowCode, fulfillmentStatus,
+          fulfillmentVerifiedAt: fulfillmentStatus === 'amazon' ? new Date() : null,
+          sellerName: String(row.sellerName || '').trim().slice(0, 120),
+          manualPrice: priceValue, manualDiscountPrice: discountValue, manualPriceCurrency: currency,
+          manualPriceUpdatedAt: priceValue !== null || discountValue !== null ? new Date() : null,
+          status: imageUrl ? 'ready' : 'draft', createdBy: req.user._id,
+        };
+        const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: update }, {
+          upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true,
+        });
+        results.push({ row: index + 2, asin, rowCode, status: 'saved', productId: String(product._id) });
+      } catch (error) {
+        results.push({ row: index + 2, status: 'failed', message: error.message || 'Could not import this row.' });
+      }
+    }
+    const saved = results.filter(item => item.status === 'saved').length;
+    return res.status(200).json({ success: true, imported: saved, failed: results.length - saved, results, message: saved + ' Amazon products saved; ' + (results.length - saved) + ' rows need attention.' });
+  } catch (error) {
+    console.error('[Affiliate] Amazon spreadsheet import failed:', error);
+    return res.status(500).json({ success: false, message: 'Unable to import the Amazon spreadsheet.' });
+  }
+});
+
 router.post('/amazon/products', protect, adminOnly, async (req, res) => {
   try {
     const asinInput = String(req.body.asin || '').trim();
@@ -484,27 +542,39 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const affiliateDisclosure = '#CommissionsEarned';
     const description = (baseDescription.slice(0, 800 - affiliateDisclosure.length - 2) + '\n\n' + affiliateDisclosure).trim();
     const altText = (String(product.title || 'Amazon product') + ' product image').slice(0, 500);
-    const response = await fetch('https://api.pinterest.com/v5/pins', {
-      method: 'POST',
+    const pinPayload = {
+      board_id: boardId,
+      title: String(product.title || '').slice(0, 100),
+      description,
+      alt_text: altText,
+      link: amazonDestinationUrl,
+      media_source: { source_type: 'image_url', url: pinImageUrl },
+    };
+    const existingPinId = String(product.pinterest?.pinId || '').trim();
+    const isUpdatingExistingPin = Boolean(existingPinId);
+    const response = await fetch(isUpdatingExistingPin
+      ? 'https://api.pinterest.com/v5/pins/' + encodeURIComponent(existingPinId)
+      : 'https://api.pinterest.com/v5/pins', {
+      method: isUpdatingExistingPin ? 'PATCH' : 'POST',
       headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection), 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        board_id: boardId,
-        title: String(product.title || '').slice(0, 100),
-        description,
-        alt_text: altText,
-        link: amazonDestinationUrl,
-        media_source: { source_type: 'image_url', url: pinImageUrl },
-      }),
+      body: JSON.stringify(pinPayload),
       signal: AbortSignal.timeout(25000),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       product.pinterest.status = 'failed';
-      product.pinterest.lastError = 'Pinterest API rejected the Pin (HTTP ' + response.status + ').';
+      product.pinterest.lastError = 'Pinterest API rejected the ' + (isUpdatingExistingPin ? 'Pin update' : 'Pin creation') + ' (HTTP ' + response.status + ').';
       await product.save();
-      return res.status(502).json({ success: false, message: 'Pinterest could not publish this Pin. Check the image URL, board permissions and API access.' });
+      return res.status(502).json({ success: false, code: 'PINTEREST_PIN_UPDATE_FAILED', message: 'Pinterest could not ' + (isUpdatingExistingPin ? 'update the existing Pin' : 'publish this Pin') + '. The previous Pin was not replaced. Check Pinterest API access and the stored Pin ID.' });
     }
-    product.pinterest = { boardId, destinationUrl: amazonDestinationUrl, pinId: data.id || '', pinUrl: data.id ? 'https://www.pinterest.com/pin/' + data.id + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
+    if (data.link && !validAmazonUrl(data.link)) {
+      product.pinterest.status = 'failed';
+      product.pinterest.lastError = 'Pinterest returned a non-Amazon destination URL.';
+      await product.save();
+      return res.status(502).json({ success: false, code: 'PINTEREST_DESTINATION_NOT_AMAZON', message: 'Pinterest did not confirm an Amazon destination. The Pin link was not marked as corrected.' });
+    }
+    const savedPinId = data.id || existingPinId;
+    product.pinterest = { boardId, destinationUrl: data.link || amazonDestinationUrl, pinId: savedPinId, pinUrl: savedPinId ? 'https://www.pinterest.com/pin/' + savedPinId + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
     product.status = 'published';
     await product.save();
     return res.json({ success: true, product, pin: data });
