@@ -2,12 +2,36 @@ const express = require('express');
 const mongoose = require('mongoose');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
+const multer = require('multer');
+const cloudinary = require('../config/cloudinary');
 const { protect, adminOnly } = require('../middleware/authMiddleware');
 const AffiliateProduct = require('../models/AffiliateProduct');
 const PinterestConnection = require('../models/PinterestConnection');
 const PinterestOAuthState = require('../models/PinterestOAuthState');
 
 const router = express.Router();
+const pinterestCreativeUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, callback) => {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.mimetype)) {
+      return callback(new Error('Pinterest designs must be PNG, JPG or WEBP images.'));
+    }
+    callback(null, true);
+  },
+});
+const uploadPinterestCreative = (buffer) => new Promise((resolve, reject) => {
+  const stream = cloudinary.uploader.upload_stream({
+    folder: 'sylva/affiliate-pinterest',
+    resource_type: 'image',
+    type: 'upload',
+    format: 'png',
+    transformation: [{ width: 1000, height: 1500, crop: 'limit' }],
+    use_filename: false,
+    unique_filename: true,
+  }, (error, result) => error ? reject(error) : resolve(result));
+  stream.end(buffer);
+});
 const pinterestScopes = ['boards:read', 'boards:write', 'pins:read', 'pins:write', 'user_accounts:read'];
 const connectLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -354,6 +378,24 @@ router.get('/amazon/products', protect, adminOnly, async (req, res) => {
   } catch (error) {
     console.error('[Affiliate] Admin products query failed:', error);
     return res.status(500).json({ success: false, message: 'Unable to load affiliate products.' });
+  }
+});
+
+
+router.post('/pinterest/creative-upload', protect, adminOnly, connectLimiter, pinterestCreativeUpload.single('creative'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, message: 'Generate a Pinterest design before uploading it.' });
+    if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
+      return res.status(503).json({ success: false, code: 'CREATIVE_STORAGE_NOT_CONFIGURED', message: 'Image storage is not configured. Add the existing Cloudinary credentials to the backend environment.' });
+    }
+    const uploaded = await uploadPinterestCreative(req.file.buffer);
+    if (!uploaded?.secure_url || !uploaded.secure_url.startsWith('https://')) {
+      return res.status(502).json({ success: false, message: 'The generated design could not be stored securely.' });
+    }
+    return res.status(201).json({ success: true, creativeUrl: uploaded.secure_url, width: uploaded.width, height: uploaded.height });
+  } catch (error) {
+    console.error('[Affiliate] Pinterest creative upload failed:', error.message);
+    return res.status(502).json({ success: false, message: 'Unable to upload the Pinterest design. Please try again.' });
   }
 });
 
