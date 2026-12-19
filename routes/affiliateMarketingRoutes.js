@@ -469,8 +469,30 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
     } }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
     return res.status(201).json({ success: true, product, message: 'Affiliate product saved. This is an affiliate recommendation, not Sylva-owned inventory.' });
   } catch (error) {
-    if (error.code === 11000) return res.status(409).json({ success: false, message: 'This ASIN is already registered.' });
-    return res.status(500).json({ success: false, message: 'Unable to save the affiliate product.' });
+    // Keep the browser message useful while recording the full server-side cause.
+    console.error('[Amazon affiliate product save]', {
+      name: error?.name,
+      code: error?.code,
+      keyPattern: error?.keyPattern,
+      keyValue: error?.keyValue,
+      message: error?.message,
+    });
+    if (error?.code === 11000) {
+      if (error.keyPattern?.rowCode || error.keyValue?.rowCode) {
+        return res.status(409).json({ success: false, code: 'AMAZON_ROW_CODE_EXISTS', message: 'This row code is already assigned to another Amazon product. Choose a different row code.' });
+      }
+      if (error.keyPattern?.asin || error.keyValue?.asin) {
+        return res.status(409).json({ success: false, code: 'AMAZON_ASIN_EXISTS', message: 'This ASIN is already registered. Open the existing product and edit it instead.' });
+      }
+      return res.status(409).json({ success: false, code: 'AMAZON_DUPLICATE_VALUE', message: 'A unique value on this product is already in use. Check the row code and ASIN.' });
+    }
+    if (error?.name === 'ValidationError' || error?.name === 'CastError') {
+      const details = error.name === 'ValidationError'
+        ? Object.values(error.errors || {}).map(item => item.message).filter(Boolean).join(' ')
+        : error.message;
+      return res.status(400).json({ success: false, code: 'AMAZON_PRODUCT_VALIDATION', message: details || 'Some product fields are invalid. Check the title, description, image URL and price fields.' });
+    }
+    return res.status(500).json({ success: false, code: 'AMAZON_PRODUCT_SAVE_FAILED', message: 'Sylva could not save this product because of a server or database error. The technical cause has been recorded; check the backend logs and try again.' });
   }
 });
 
