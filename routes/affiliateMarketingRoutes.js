@@ -335,7 +335,7 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
       fulfillmentVerifiedAt: fulfillmentStatus === 'amazon' ? new Date() : null,
       sellerName,
       status: imageUrl ? 'ready' : 'draft', createdBy: req.user._id,
-    } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    } }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
     return res.status(201).json({ success: true, product, message: 'Affiliate product saved. This is an affiliate recommendation, not Sylva-owned inventory.' });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, message: 'This ASIN is already registered.' });
@@ -356,7 +356,7 @@ router.patch('/amazon/products/:id/pinterest-creative', protect, adminOnly, asyn
     let parsed;
     try { parsed = new URL(creativeUrl); } catch { return res.status(400).json({ success: false, message: 'Enter a valid original creative URL.' }); }
     if (parsed.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest creative URLs must use HTTPS.' });
-    const product = await AffiliateProduct.findByIdAndUpdate(req.params.id, { $set: { pinterestCreativeUrl: creativeUrl } }, { new: true, runValidators: true });
+    const product = await AffiliateProduct.findByIdAndUpdate(req.params.id, { $set: { pinterestCreativeUrl: creativeUrl } }, { returnDocument: 'after', runValidators: true });
     if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
     return res.json({ success: true, product, message: 'Pinterest creative saved.' });
   } catch { return res.status(500).json({ success: false, message: 'Unable to save Pinterest creative.' }); }
