@@ -391,7 +391,7 @@ router.post('/amazon/products/bulk', protect, adminOnly, async (req, res) => {
         if (discountValue !== null && (!Number.isFinite(discountValue) || discountValue < 0)) throw new Error('Discount price must be a non-negative number.');
         if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Currency must be a 3-letter ISO code such as USD.');
         if (rowCode) {
-          const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: { $ne: asin } }).select('_id').lean();
+          const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: mongoose.trusted({ $ne: asin }) }).select('_id').lean();
           if (duplicateCode) throw new Error('Row code is already assigned to another Amazon product.');
         }
         const update = {
@@ -449,7 +449,7 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
     if (manualDiscountPrice !== null && (!Number.isFinite(manualDiscountPrice) || manualDiscountPrice < 0)) return res.status(400).json({ success: false, message: 'Discount price must be a non-negative number.' });
     if (!/^[A-Z]{3}$/.test(manualPriceCurrency)) return res.status(400).json({ success: false, message: 'Currency must be a 3-letter ISO code.' });
     if (rowCode) {
-      const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: { $ne: asin } }).select('_id').lean();
+      const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: mongoose.trusted({ $ne: asin }) }).select('_id').lean();
       if (duplicateCode) return res.status(409).json({ success: false, message: 'Row code is already assigned to another Amazon product.' });
     }
     const generatedUrl = new URL('/dp/' + asin, 'https://www.amazon.com');
@@ -525,7 +525,7 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
     if (manualDiscountPrice !== null && (!Number.isFinite(manualDiscountPrice) || manualDiscountPrice < 0)) return res.status(400).json({ success: false, message: 'Discount price must be a non-negative number.' });
     if (!/^[A-Z]{3}$/.test(manualPriceCurrency)) return res.status(400).json({ success: false, message: 'Currency must be a 3-letter ISO code.' });
     if (rowCode) {
-      const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: { $ne: product.asin } }).select('_id').lean();
+      const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: mongoose.trusted({ $ne: product.asin }) }).select('_id').lean();
       if (duplicateCode) return res.status(409).json({ success: false, message: 'Row code is already assigned to another Amazon product.' });
     }
     if (imageUrl) {
