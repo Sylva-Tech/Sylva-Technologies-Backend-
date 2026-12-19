@@ -551,6 +551,26 @@ router.patch('/amazon/products/:id/pinterest-creative', protect, adminOnly, asyn
   } catch { return res.status(500).json({ success: false, message: 'Unable to save Pinterest creative.' }); }
 });
 
+const pinterestShopUrl = 'https://www.sylvatechnologies.co.ke/shop';
+
+function buildPinterestDescription(product) {
+  const title = String(product.title || 'Featured technology product').replace(/\s+/g, ' ').trim();
+  let supplied = String(product.description || '').replace(/\s+/g, ' ').trim();
+  const genericDescriptions = new Set([
+    'sylva technologies',
+    'sylva technologies | empowering your digital life',
+    'empowering your digital life',
+  ]);
+  if (genericDescriptions.has(supplied.toLowerCase()) || supplied.toLowerCase() === title.toLowerCase()) supplied = '';
+
+  const productCopy = supplied
+    ? title + '. ' + supplied
+    : 'Discover ' + title + '. Visit Amazon to view the product details and current availability.';
+  const shopCopy = 'Explore more products at ' + pinterestShopUrl + '.';
+  const suffix = '\n\n#CommissionsEarned';
+  return (productCopy + ' ' + shopCopy).slice(0, 800 - suffix.length).trim() + suffix;
+}
+
 router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter, async (req, res) => {
   try {
     const product = await AffiliateProduct.findById(req.params.id);
@@ -567,22 +587,22 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     if (product.source !== 'amazon-us' || !/^[A-Z0-9]{10}$/.test(String(product.asin || '')) || !validAmazonUrl(amazonDestinationUrl) || (product.affiliateLinkSource !== 'manual' && (!amazonTag() || !amazonDestinationUrl.includes('tag=' + encodeURIComponent(amazonTag()))))) return res.status(400).json({ success: false, message: 'This Pin requires a valid Amazon product and its product-specific Associates destination link. Re-save the Amazon product with its Associates link.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
-    // Build Pinterest metadata from this Amazon affiliate product only. Keep the
-    // required affiliate disclosure inside Pinterest's 800-character limit.
-    const baseDescription = String(req.body.description || product.description || product.title || '').trim();
-    const affiliateDisclosure = '#CommissionsEarned';
-    const description = (baseDescription.slice(0, 800 - affiliateDisclosure.length - 2) + '\n\n' + affiliateDisclosure).trim();
+    // Generate product-specific metadata. The Amazon SiteStripe/Associates URL
+    // remains the Pin destination; the Sylva shop is a secondary discovery link.
+    const description = buildPinterestDescription(product);
     const altText = (String(product.title || 'Amazon product') + ' product image').slice(0, 500);
+    const existingPinId = String(product.pinterest?.pinId || '').trim();
+    const isUpdatingExistingPin = Boolean(existingPinId);
     const pinPayload = {
       board_id: boardId,
       title: String(product.title || '').slice(0, 100),
       description,
       alt_text: altText,
       link: amazonDestinationUrl,
-      media_source: { source_type: 'image_url', url: pinImageUrl },
+      // Pinterest Update Pin does not accept media_source. Include the image only
+      // when creating a new Pin; PATCH updates its title, description and link.
+      ...(!isUpdatingExistingPin ? { media_source: { source_type: 'image_url', url: pinImageUrl, is_standard: true } } : {}),
     };
-    const existingPinId = String(product.pinterest?.pinId || '').trim();
-    const isUpdatingExistingPin = Boolean(existingPinId);
     const pinterestToken = await getPinterestAccessToken(connection);
     const response = await fetch(isUpdatingExistingPin
       ? 'https://api.pinterest.com/v5/pins/' + encodeURIComponent(existingPinId)
@@ -623,7 +643,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     product.pinterest = { boardId, destinationUrl: confirmedPin.link, pinId: savedPinId, pinUrl: savedPinId ? 'https://www.pinterest.com/pin/' + savedPinId + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
     product.status = 'published';
     await product.save();
-    return res.json({ success: true, product, pin: data });
+    return res.json({ success: true, product, pin: data, message: isUpdatingExistingPin ? 'Updated the existing Pin title, product description and Amazon affiliate destination. Pinterest does not allow changing the image through this update request; publish a new Pin to use a different image.' : 'Published a product-specific Pinterest Pin with the Amazon affiliate destination.' });
   } catch (error) {
     return res.status(502).json({ success: false, message: error.message || 'Unable to publish Pinterest Pin.' });
   }
