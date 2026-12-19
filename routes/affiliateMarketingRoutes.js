@@ -104,14 +104,27 @@ async function creatorsRequest(path, payload) {
 const validAmazonUrl = (value) => {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && ['amazon.com', 'www.amazon.com'].includes(url.hostname.toLowerCase());
+    const host = url.hostname.toLowerCase();
+    const allowedHosts = new Set([
+      'amazon.com', 'www.amazon.com', 'link.amazon', 'amzn.to',
+      'amazon.co.uk', 'www.amazon.co.uk', 'amazon.ca', 'www.amazon.ca',
+      'amazon.de', 'www.amazon.de', 'amazon.fr', 'www.amazon.fr',
+      'amazon.it', 'www.amazon.it', 'amazon.es', 'www.amazon.es',
+      'amazon.co.jp', 'www.amazon.co.jp', 'amazon.com.au', 'www.amazon.com.au',
+      'amazon.in', 'www.amazon.in', 'amazon.com.mx', 'www.amazon.com.mx',
+      'amazon.com.br', 'www.amazon.com.br', 'amazon.nl', 'www.amazon.nl',
+      'amazon.se', 'www.amazon.se', 'amazon.pl', 'www.amazon.pl',
+      'amazon.sg', 'www.amazon.sg', 'amazon.ae', 'www.amazon.ae',
+      'amazon.sa', 'www.amazon.sa', 'amazon.com.tr', 'www.amazon.com.tr',
+    ]);
+    return url.protocol === 'https:' && allowedHosts.has(host) && !url.username && !url.password;
   } catch { return false; }
 };
 
 router.get('/public/products', async (req, res) => {
   try {
     const products = await AffiliateProduct.find({ status: { $in: ['ready', 'published'] } })
-      .select('asin title description imageUrl amazonUrl status updatedAt')
+      .select('asin title description imageUrl amazonUrl status fulfillmentStatus sellerName updatedAt')
       .sort({ updatedAt: -1 }).limit(60).lean();
     return res.json({ success: true, products });
   } catch { return res.status(500).json({ success: false, message: 'Unable to load affiliate recommendations.' }); }
@@ -285,18 +298,29 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
     const description = String(req.body.description || '').trim();
     const imageUrl = String(req.body.imageUrl || '').trim();
     const pinterestCreativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
+    const suppliedAffiliateUrl = String(req.body.affiliateUrl || req.body.amazonUrl || '').trim();
+    const fulfillmentStatus = ['amazon', 'seller', 'unknown'].includes(req.body.fulfillmentStatus) ? req.body.fulfillmentStatus : 'unknown';
+    const sellerName = String(req.body.sellerName || '').trim().slice(0, 120);
     if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character Amazon ASIN.' });
     if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Enter a product title of up to 200 characters.' });
-    if (!amazonTag()) return res.status(503).json({ success: false, code: 'AMAZON_ASSOCIATE_TAG_MISSING', message: 'Set AMAZON_ASSOCIATE_TAG in the backend environment before creating affiliate links.' });
+    if (suppliedAffiliateUrl && !validAmazonUrl(suppliedAffiliateUrl)) return res.status(400).json({ success: false, message: 'Use a valid HTTPS Amazon affiliate link, including an Amazon short link such as link.amazon or amzn.to.' });
+    if (!suppliedAffiliateUrl && !amazonTag()) return res.status(503).json({ success: false, code: 'AMAZON_ASSOCIATE_TAG_MISSING', message: 'Set AMAZON_ASSOCIATE_TAG or provide the product-specific affiliate link generated in Amazon Associates.' });
     if (imageUrl) {
       let image;
       try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
       if (image.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Image URLs must use HTTPS.' });
     }
-    const amazonUrl = new URL('/dp/' + asin, 'https://www.amazon.com');
-    amazonUrl.searchParams.set('tag', amazonTag());
+    const generatedUrl = new URL('/dp/' + asin, 'https://www.amazon.com');
+    if (amazonTag()) generatedUrl.searchParams.set('tag', amazonTag());
+    const amazonUrl = suppliedAffiliateUrl || generatedUrl.toString();
     const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
-      title, description, imageUrl, pinterestCreativeUrl, amazonUrl: amazonUrl.toString(), associateTag: amazonTag(), status: imageUrl ? 'ready' : 'draft', createdBy: req.user._id,
+      title, description, imageUrl, pinterestCreativeUrl, amazonUrl,
+      affiliateLinkSource: suppliedAffiliateUrl ? 'manual' : 'generated',
+      associateTag: amazonTag(),
+      fulfillmentStatus,
+      fulfillmentVerifiedAt: fulfillmentStatus === 'amazon' ? new Date() : null,
+      sellerName,
+      status: imageUrl ? 'ready' : 'draft', createdBy: req.user._id,
     } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
     return res.status(201).json({ success: true, product, message: 'Affiliate product saved. This is an affiliate recommendation, not Sylva-owned inventory.' });
   } catch (error) {
@@ -331,7 +355,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const boardId = String(req.body.boardId || '').trim();
     if (!boardId) return res.status(400).json({ success: false, message: 'Select a Pinterest board.' });
     if (!product.pinterestCreativeUrl) return res.status(400).json({ success: false, message: 'Add an original Pinterest creative URL. Amazon catalogue images are not reused for off-Amazon Pins.' });
-    if (!validAmazonUrl(product.amazonUrl) || !product.amazonUrl.includes('tag=' + encodeURIComponent(amazonTag()))) return res.status(400).json({ success: false, message: 'The Amazon destination link is invalid or missing the configured Associate tag.' });
+    if (!validAmazonUrl(product.amazonUrl) || (product.affiliateLinkSource !== 'manual' && (!amazonTag() || !product.amazonUrl.includes('tag=' + encodeURIComponent(amazonTag()))))) return res.status(400).json({ success: false, message: 'The Amazon destination link is invalid or missing the configured Associate tag. Re-save the product with its product-specific Associates link.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
     const description = (String(req.body.description || product.description || '') + '\n\n#CommissionsEarned').trim().slice(0, 800);

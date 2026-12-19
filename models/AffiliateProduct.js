@@ -8,7 +8,11 @@ const affiliateProductSchema = new mongoose.Schema({
   imageUrl: { type: String, default: '', trim: true, maxlength: 2048 },
   pinterestCreativeUrl: { type: String, default: '', trim: true, maxlength: 2048 },
   amazonUrl: { type: String, required: true, trim: true, maxlength: 2048 },
-  associateTag: { type: String, required: true, trim: true },
+  affiliateLinkSource: { type: String, enum: ['generated', 'manual'], default: 'generated' },
+  associateTag: { type: String, default: '', trim: true },
+  fulfillmentStatus: { type: String, enum: ['unknown', 'amazon', 'seller'], default: 'unknown' },
+  fulfillmentVerifiedAt: { type: Date, default: null },
+  sellerName: { type: String, default: '', trim: true, maxlength: 120 },
   status: { type: String, enum: ['draft', 'ready', 'published', 'archived'], default: 'draft' },
   pinterest: {
     boardId: { type: String, default: '' },
