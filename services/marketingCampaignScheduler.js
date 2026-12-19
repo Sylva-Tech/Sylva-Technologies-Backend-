@@ -38,7 +38,7 @@ async function processDueMarketingCampaigns() {
           },
           $push: { activity: { action: 'ready_to_publish', note: 'Schedule reached. The campaign is ready for administrator completion in the selected platform app.', at: now } },
         },
-        { new: true, arrayFilters: [{ 'result.platform': { $in: ['tiktok', 'whatsapp'] }, 'result.status': 'pending' }] }
+        { returnDocument: 'after', arrayFilters: [{ 'result.platform': { $in: ['tiktok', 'whatsapp'] }, 'result.status': 'pending' }] }
       ).select('_id').lean();
 
       if (claimed) {

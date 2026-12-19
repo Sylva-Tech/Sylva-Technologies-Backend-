@@ -19,7 +19,7 @@ async function generateUniqueProductCode(prefix) {
     const counter = await ProductCodeSequence.findOneAndUpdate(
       { _id: normalizedPrefix },
       { $inc: { sequence: 1 } },
-      { new: true, upsert: true, setDefaultsOnInsert: true }
+      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
     );
 
     const code = normalizedPrefix + '-' + String(counter.sequence).padStart(6, '0');

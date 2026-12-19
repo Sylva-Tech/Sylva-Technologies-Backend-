@@ -49,7 +49,7 @@ router.post('/webhook', async (req, res) => {
               $set: { displayName: contacts.get(phone) || '', status: 'unread', lastMessageAt: new Date(), lastInboundAt: new Date() },
               $push: { messages: { externalId, direction: 'inbound', type: clean(message.type, 40) || 'text', text, status: 'received', at: Number(message.timestamp) > 0 ? new Date(Number(message.timestamp) * 1000) : new Date() } },
             },
-            { upsert: true, new: true, setDefaultsOnInsert: true }
+            { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
           );
         }
       }
@@ -106,7 +106,7 @@ router.post('/conversations/:id/reply', async (req, res) => {
 router.patch('/conversations/:id/status', async (req, res) => {
   const status = req.body?.status;
   if (!['open', 'resolved', 'unread'].includes(status)) return res.status(400).json({ success: false, message: 'Choose a valid conversation status.' });
-  const conversation = await MarketingConversation.findOneAndUpdate({ _id: req.params.id, platform: 'whatsapp' }, { $set: { status } }, { new: true });
+  const conversation = await MarketingConversation.findOneAndUpdate({ _id: req.params.id, platform: 'whatsapp' }, { $set: { status } }, { returnDocument: 'after' });
   if (!conversation) return res.status(404).json({ success: false, message: 'Conversation not found.' });
   res.json({ success: true, conversation });
 });

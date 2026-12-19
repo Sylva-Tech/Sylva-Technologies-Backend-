@@ -126,7 +126,7 @@ router.get('/callback', oauthLimiter, async (req, res) => {
           lastVerifiedAt: new Date(),
         },
       },
-      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+      { returnDocument: 'after', upsert: true, runValidators: true, setDefaultsOnInsert: true }
     ).select('pageId pageName');
     if (!connection) throw new Error('Facebook Page connection could not be saved.');
     return res.redirect(frontendResult('connected'));
