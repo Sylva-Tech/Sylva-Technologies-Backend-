@@ -157,7 +157,7 @@ const extractAmazonAsin = (value) => {
   if (/^[A-Z0-9]{10}$/i.test(input)) return input.toUpperCase();
   try {
     const url = new URL(input);
-    if (!validAmazonUrl(input)) return '';
+    if (!parseAffiliateUrl(input)) return '';
     const match = url.pathname.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:[/?]|$)/i);
     return match ? match[1].toUpperCase() : '';
   } catch { return ''; }
@@ -352,7 +352,10 @@ router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, re
     const item = data.itemsResult?.items?.[0];
     if (!item) return res.status(404).json({ success: false, message: 'Amazon did not return this ASIN for your Associates account.' });
     const tag = await amazonTag();
-    const amazonUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(tag));
+    const generatedDetailUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(tag));
+    const preparedDetailUrl = prepareAffiliateUrl(generatedDetailUrl, tag);
+    if (!preparedDetailUrl.valid) return res.status(400).json({ success: false, code: 'AMAZON_COMMISSION_LINK_REQUIRED', message: preparedDetailUrl.reason });
+    const amazonUrl = preparedDetailUrl.url;
     const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
       title, description, imageUrl, pinterestCreativeUrl, amazonUrl, associateTag: tag, status: 'ready', createdBy: req.user._id,
     } }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
