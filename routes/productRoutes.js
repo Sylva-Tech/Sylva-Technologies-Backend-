@@ -67,6 +67,16 @@ const parseBoolean = (value, fallback = false) => {
   return fallback;
 };
 
+const isValidAffiliateUrl = (value) => {
+  if (!value) return true;
+  try {
+    const url = new URL(String(value).trim());
+    return url.protocol === 'https:' && Boolean(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+};
+
 /*
  * Calculate discount percentage.
  */
@@ -2317,6 +2327,7 @@ router.post(
         sellerNotes,
         images,
         seller,
+        affiliateUrl,
       } = req.body;
 
       // The product model requires a primary product code. Older admin
@@ -2338,6 +2349,11 @@ router.post(
           message:
             'Required product fields are missing. Enter a product code/SKU.',
         });
+      }
+
+      const normalizedAffiliateUrl = String(affiliateUrl || '').trim();
+      if (!isValidAffiliateUrl(normalizedAffiliateUrl) || normalizedAffiliateUrl.length > 2000) {
+        return res.status(400).json({ success: false, message: 'Enter a valid HTTPS product or affiliate destination URL (maximum 2,000 characters).' });
       }
 
       if (
@@ -2472,6 +2488,8 @@ router.post(
 
           shortDescription:
             shortDescription || '',
+
+          affiliateUrl: normalizedAffiliateUrl,
 
           subcategory:
             req.body.subcategory || '',
@@ -2701,6 +2719,7 @@ if (
         'stock',
         'description',
         'shortDescription',
+        'affiliateUrl',
         'seoTitle',
         'seoMetaDescription',
         'marketingTags',
@@ -2732,7 +2751,16 @@ if (
         'seller',
       ];
 
+      if (Object.prototype.hasOwnProperty.call(req.body, 'affiliateUrl')) {
+        const affiliateUrl = String(req.body.affiliateUrl || '').trim();
+        if (!isValidAffiliateUrl(affiliateUrl) || affiliateUrl.length > 2000) {
+          return res.status(400).json({ success: false, message: 'Enter a valid HTTPS product or affiliate destination URL (maximum 2,000 characters).' });
+        }
+        product.affiliateUrl = affiliateUrl;
+      }
+
       for (const field of allowedFields) {
+        if (field === 'affiliateUrl') continue;
         if (
           Object.prototype.hasOwnProperty.call(
             req.body,
