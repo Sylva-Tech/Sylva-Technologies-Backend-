@@ -481,11 +481,12 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
       if (image.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Image URLs must use HTTPS.' });
     }
 
+    const affiliateUrlChanged = affiliateUrl !== product.amazonUrl;
     product.title = title;
     product.description = description;
     product.imageUrl = imageUrl;
     product.amazonUrl = affiliateUrl;
-    product.affiliateLinkSource = affiliateUrl === product.amazonUrl ? product.affiliateLinkSource : 'manual';
+    if (affiliateUrlChanged) product.affiliateLinkSource = 'manual';
     product.associateTag = amazonTag();
     product.fulfillmentStatus = fulfillmentStatus;
     product.fulfillmentVerifiedAt = fulfillmentStatus === 'amazon' ? (product.fulfillmentVerifiedAt || new Date()) : null;
@@ -582,11 +583,12 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     };
     const existingPinId = String(product.pinterest?.pinId || '').trim();
     const isUpdatingExistingPin = Boolean(existingPinId);
+    const pinterestToken = await getPinterestAccessToken(connection);
     const response = await fetch(isUpdatingExistingPin
       ? 'https://api.pinterest.com/v5/pins/' + encodeURIComponent(existingPinId)
       : 'https://api.pinterest.com/v5/pins', {
       method: isUpdatingExistingPin ? 'PATCH' : 'POST',
-      headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection), 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + pinterestToken, 'Content-Type': 'application/json' },
       body: JSON.stringify(pinPayload),
       signal: AbortSignal.timeout(25000),
     });
@@ -597,14 +599,28 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
       await product.save();
       return res.status(502).json({ success: false, code: 'PINTEREST_PIN_UPDATE_FAILED', message: 'Pinterest could not ' + (isUpdatingExistingPin ? 'update the existing Pin' : 'publish this Pin') + '. The previous Pin was not replaced. Check Pinterest API access and the stored Pin ID.' });
     }
-    if (data.link && !validAmazonUrl(data.link)) {
-      product.pinterest.status = 'failed';
-      product.pinterest.lastError = 'Pinterest returned a non-Amazon destination URL.';
-      await product.save();
-      return res.status(502).json({ success: false, code: 'PINTEREST_DESTINATION_NOT_AMAZON', message: 'Pinterest did not confirm an Amazon destination. The Pin link was not marked as corrected.' });
-    }
     const savedPinId = data.id || existingPinId;
-    product.pinterest = { boardId, destinationUrl: data.link || amazonDestinationUrl, pinId: savedPinId, pinUrl: savedPinId ? 'https://www.pinterest.com/pin/' + savedPinId + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
+    let confirmedPin = data;
+    if (!confirmedPin.link && savedPinId) {
+      const verifyResponse = await fetch('https://api.pinterest.com/v5/pins/' + encodeURIComponent(savedPinId), {
+        headers: { Authorization: 'Bearer ' + pinterestToken },
+        signal: AbortSignal.timeout(20000),
+      });
+      confirmedPin = await verifyResponse.json().catch(() => ({}));
+      if (!verifyResponse.ok) {
+        product.pinterest.status = 'failed';
+        product.pinterest.lastError = 'Pinterest accepted the request but the saved destination could not be verified.';
+        await product.save();
+        return res.status(502).json({ success: false, code: 'PINTEREST_DESTINATION_UNVERIFIED', message: 'Pinterest accepted the Pin request, but Sylva could not verify its saved destination. Check the Pin before sharing it.' });
+      }
+    }
+    if (!confirmedPin.link || !validAmazonUrl(confirmedPin.link)) {
+      product.pinterest.status = 'failed';
+      product.pinterest.lastError = 'Pinterest did not confirm a valid Amazon destination URL.';
+      await product.save();
+      return res.status(502).json({ success: false, code: 'PINTEREST_DESTINATION_NOT_AMAZON', message: 'Pinterest did not confirm an Amazon destination. The Pin was not marked as corrected.' });
+    }
+    product.pinterest = { boardId, destinationUrl: confirmedPin.link, pinId: savedPinId, pinUrl: savedPinId ? 'https://www.pinterest.com/pin/' + savedPinId + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
     product.status = 'published';
     await product.save();
     return res.json({ success: true, product, pin: data });
