@@ -401,6 +401,10 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
     const pinterestCreativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
     const fulfillmentStatus = ['amazon', 'seller', 'unknown'].includes(req.body.fulfillmentStatus) ? req.body.fulfillmentStatus : 'unknown';
     const sellerName = String(req.body.sellerName || '').trim().slice(0, 120);
+    const rowCode = String(req.body.rowCode || '').trim().slice(0, 64);
+    const manualPrice = req.body.price === '' || req.body.price == null ? null : Number(req.body.price);
+    const manualDiscountPrice = req.body.discountPrice === '' || req.body.discountPrice == null ? null : Number(req.body.discountPrice);
+    const manualPriceCurrency = String(req.body.currency || 'USD').trim().toUpperCase();
     if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character Amazon ASIN.' });
     if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Enter a product title of up to 200 characters.' });
     if (suppliedAffiliateUrl && !validAmazonUrl(suppliedAffiliateUrl)) return res.status(400).json({ success: false, message: 'Use a valid HTTPS Amazon affiliate link, including an Amazon short link such as link.amazon or amzn.to.' });
@@ -410,6 +414,13 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
       try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
       if (image.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Image URLs must use HTTPS.' });
     }
+    if (manualPrice !== null && (!Number.isFinite(manualPrice) || manualPrice < 0)) return res.status(400).json({ success: false, message: 'Price must be a non-negative number.' });
+    if (manualDiscountPrice !== null && (!Number.isFinite(manualDiscountPrice) || manualDiscountPrice < 0)) return res.status(400).json({ success: false, message: 'Discount price must be a non-negative number.' });
+    if (!/^[A-Z]{3}$/.test(manualPriceCurrency)) return res.status(400).json({ success: false, message: 'Currency must be a 3-letter ISO code.' });
+    if (rowCode) {
+      const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: { $ne: asin } }).select('_id').lean();
+      if (duplicateCode) return res.status(409).json({ success: false, message: 'Row code is already assigned to another Amazon product.' });
+    }
     const generatedUrl = new URL('/dp/' + asin, 'https://www.amazon.com');
     if (amazonTag()) generatedUrl.searchParams.set('tag', amazonTag());
     const amazonUrl = suppliedAffiliateUrl || generatedUrl.toString();
@@ -417,6 +428,9 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
       title, description, imageUrl, pinterestCreativeUrl, amazonUrl,
       affiliateLinkSource: suppliedAffiliateUrl ? 'manual' : 'generated',
       associateTag: amazonTag(),
+      rowCode: rowCode || undefined,
+      manualPrice, manualDiscountPrice, manualPriceCurrency,
+      manualPriceUpdatedAt: manualPrice !== null || manualDiscountPrice !== null ? new Date() : null,
       fulfillmentStatus,
       fulfillmentVerifiedAt: fulfillmentStatus === 'amazon' ? new Date() : null,
       sellerName,
@@ -446,10 +460,21 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
       ? req.body.fulfillmentStatus
       : product.fulfillmentStatus;
     const sellerName = String(req.body.sellerName ?? product.sellerName).trim().slice(0, 120);
+    const rowCode = String(req.body.rowCode ?? product.rowCode ?? '').trim().slice(0, 64);
+    const manualPrice = req.body.price === undefined ? product.manualPrice : (req.body.price === '' || req.body.price === null ? null : Number(req.body.price));
+    const manualDiscountPrice = req.body.discountPrice === undefined ? product.manualDiscountPrice : (req.body.discountPrice === '' || req.body.discountPrice === null ? null : Number(req.body.discountPrice));
+    const manualPriceCurrency = String(req.body.currency ?? product.manualPriceCurrency ?? 'USD').trim().toUpperCase();
 
     if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Enter a product title of up to 200 characters.' });
     if (description.length > 2000) return res.status(400).json({ success: false, message: 'Description must be 2,000 characters or fewer.' });
     if (!validAmazonUrl(affiliateUrl)) return res.status(400).json({ success: false, message: 'Use a valid HTTPS Amazon Associates product link.' });
+    if (manualPrice !== null && (!Number.isFinite(manualPrice) || manualPrice < 0)) return res.status(400).json({ success: false, message: 'Price must be a non-negative number.' });
+    if (manualDiscountPrice !== null && (!Number.isFinite(manualDiscountPrice) || manualDiscountPrice < 0)) return res.status(400).json({ success: false, message: 'Discount price must be a non-negative number.' });
+    if (!/^[A-Z]{3}$/.test(manualPriceCurrency)) return res.status(400).json({ success: false, message: 'Currency must be a 3-letter ISO code.' });
+    if (rowCode) {
+      const duplicateCode = await AffiliateProduct.findOne({ rowCode, asin: { $ne: product.asin } }).select('_id').lean();
+      if (duplicateCode) return res.status(409).json({ success: false, message: 'Row code is already assigned to another Amazon product.' });
+    }
     if (imageUrl) {
       let image;
       try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
@@ -465,6 +490,11 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
     product.fulfillmentStatus = fulfillmentStatus;
     product.fulfillmentVerifiedAt = fulfillmentStatus === 'amazon' ? (product.fulfillmentVerifiedAt || new Date()) : null;
     product.sellerName = sellerName;
+    product.rowCode = rowCode || undefined;
+    product.manualPrice = manualPrice;
+    product.manualDiscountPrice = manualDiscountPrice;
+    product.manualPriceCurrency = manualPriceCurrency;
+    product.manualPriceUpdatedAt = manualPrice !== null || manualDiscountPrice !== null ? new Date() : null;
     if (product.pinterest?.status !== 'published') product.status = imageUrl ? 'ready' : 'draft';
     await product.save();
 
