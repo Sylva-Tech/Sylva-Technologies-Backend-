@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const { protect, adminOnly } = require('../middleware/authMiddleware');
@@ -134,11 +135,14 @@ const extractAmazonAsin = (value) => {
 
 router.get('/public/products', async (req, res) => {
   try {
-    const products = await AffiliateProduct.find({ status: { $in: ['ready', 'published'] } })
+    const products = await AffiliateProduct.find({ status: mongoose.trusted({ $in: ['ready', 'published'] }) })
       .select('asin title description imageUrl amazonUrl status fulfillmentStatus sellerName updatedAt')
       .sort({ updatedAt: -1 }).limit(60).lean();
     return res.json({ success: true, products });
-  } catch { return res.status(500).json({ success: false, message: 'Unable to load affiliate recommendations.' }); }
+  } catch (error) {
+    console.error('[Affiliate] Public recommendations query failed:', error);
+    return res.status(500).json({ success: false, message: 'Unable to load affiliate recommendations.' });
+  }
 });
 
 router.get('/status', protect, adminOnly, async (req, res) => {
@@ -345,9 +349,12 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
 
 router.get('/amazon/products', protect, adminOnly, async (req, res) => {
   try {
-    const products = await AffiliateProduct.find({ status: { $ne: 'archived' } }).sort({ updatedAt: -1 }).limit(100).lean();
+    const products = await AffiliateProduct.find({ status: mongoose.trusted({ $ne: 'archived' }) }).sort({ updatedAt: -1 }).limit(100).lean();
     return res.json({ success: true, products });
-  } catch { return res.status(500).json({ success: false, message: 'Unable to load affiliate products.' }); }
+  } catch (error) {
+    console.error('[Affiliate] Admin products query failed:', error);
+    return res.status(500).json({ success: false, message: 'Unable to load affiliate products.' });
+  }
 });
 
 router.patch('/amazon/products/:id/pinterest-creative', protect, adminOnly, async (req, res) => {
