@@ -294,6 +294,10 @@ router.post('/amazon/settings', protect, adminOnly, async (req, res) => {
       { $set: { associateTag, updatedBy: req.user._id } },
       { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
     );
+    const generatedProducts = await AffiliateProduct.find({ affiliateLinkSource: 'generated' }).select('_id asin').lean();
+    for (const item of generatedProducts) {
+      await AffiliateProduct.updateOne({ _id: item._id }, { $set: { amazonUrl: 'https://www.amazon.com/dp/' + item.asin + '?tag=' + encodeURIComponent(associateTag), associateTag } });
+    }
     return res.json({ success: true, associateTag, message: 'Amazon Associates tracking ID saved. New generated links will use this ID.' });
   } catch (error) {
     console.error('[Affiliate] Amazon Associates settings save failed:', error);
@@ -313,12 +317,13 @@ router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, re
       resources: ['images.primary.large', 'itemInfo.title', 'itemInfo.features'],
     });
     const items = data.searchResult?.items || [];
+    const tag = await amazonTag();
     return res.json({ success: true, items: items.map(item => ({
       asin: item.asin,
       title: item.itemInfo?.title?.displayValue || '',
       features: item.itemInfo?.features?.displayValues || [],
       imageUrl: item.images?.primary?.large?.url || item.images?.primary?.medium?.url || '',
-      amazonUrl: item.detailPageURL || ('https://www.amazon.com/dp/' + item.asin + '?tag=' + encodeURIComponent(await amazonTag())),
+      amazonUrl: item.detailPageURL || ('https://www.amazon.com/dp/' + item.asin + '?tag=' + encodeURIComponent(tag)),
     })) });
   } catch (error) {
     console.error('[Affiliate] Amazon search failed:', error.message);
@@ -328,7 +333,7 @@ router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, re
 
 router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, res) => {
   try {
-    if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
+    if (!await creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
     const asinInput = String(req.body.asin || '').trim();
     const asin = extractAmazonAsin(asinInput);
     const title = String(req.body.title || '').trim();
