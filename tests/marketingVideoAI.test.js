@@ -38,7 +38,7 @@ test('video script generation uses Ollama and returns a validated storyboard', a
     assert.equal(url, 'http://ollama.test/api/chat');
     const body = JSON.parse(options.body);
     assert.equal(body.model, 'qwen2.5:3b');
-    assert.equal(body.stream, false);
+    assert.equal(body.stream, true);
     assert.equal(options.headers['CF-Access-Client-Id'], 'test-client.access');
     assert.equal(options.headers['CF-Access-Client-Secret'], 'test-client-secret');
     return new Response(JSON.stringify({ message: { content: JSON.stringify(storyboard) } }), {
