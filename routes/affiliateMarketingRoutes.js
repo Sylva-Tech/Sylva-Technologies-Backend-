@@ -417,7 +417,12 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
     const boardId = String(req.body.boardId || '').trim();
     if (!boardId) return res.status(400).json({ success: false, message: 'Select a Pinterest board.' });
-    if (!product.pinterestCreativeUrl) return res.status(400).json({ success: false, message: 'Add an original Pinterest creative URL. Amazon catalogue images are not reused for off-Amazon Pins.' });
+    const imageSource = req.body.imageSource === 'original' ? 'original' : 'creative';
+    const pinImageUrl = imageSource === 'original' ? String(product.imageUrl || '').trim() : String(product.pinterestCreativeUrl || '').trim();
+    if (!pinImageUrl) return res.status(400).json({ success: false, message: imageSource === 'original' ? 'This product has no original promotional image. Add an image you own or are licensed to use, or select a generated Sylva design.' : 'Generate and approve a Sylva Pinterest design first, or choose the original promotional image.' });
+    let parsedPinImage;
+    try { parsedPinImage = new URL(pinImageUrl); } catch { return res.status(400).json({ success: false, message: 'The selected Pinterest image URL is invalid.' }); }
+    if (parsedPinImage.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest image URLs must use HTTPS.' });
     if (!validAmazonUrl(product.amazonUrl) || (product.affiliateLinkSource !== 'manual' && (!amazonTag() || !product.amazonUrl.includes('tag=' + encodeURIComponent(amazonTag()))))) return res.status(400).json({ success: false, message: 'The Amazon destination link is invalid or missing the configured Associate tag. Re-save the product with its product-specific Associates link.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
@@ -425,7 +430,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const response = await fetch('https://api.pinterest.com/v5/pins', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: product.amazonUrl, media_source: { source_type: 'image_url', url: product.pinterestCreativeUrl } }),
+      body: JSON.stringify({ board_id: boardId, title: product.title.slice(0, 100), description, link: product.amazonUrl, media_source: { source_type: 'image_url', url: pinImageUrl } }),
       signal: AbortSignal.timeout(25000),
     });
     const data = await response.json().catch(() => ({}));
