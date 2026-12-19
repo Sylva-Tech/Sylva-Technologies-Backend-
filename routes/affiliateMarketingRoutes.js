@@ -137,7 +137,7 @@ const parseAffiliateUrl = (value) => {
     const isShortLink = host === 'amzn.to' || host === 'link.amazon';
     const isAmazonProductHost = host === 'amazon.com' || host === 'www.amazon.com';
     if (url.protocol !== 'https:' || (!isShortLink && !isAmazonProductHost) || url.username || url.password || url.port) return null;
-    const hasTag = [...url.searchParams.keys()].some(key => key.toLowerCase() === 'tag') && Boolean(url.searchParams.get('tag')?.trim());
+    const hasTag = [...url.searchParams.entries()].some(([key, value]) => key.toLowerCase() === 'tag' && Boolean(value.trim()));
     return { url, isShortLink, hasTag, ready: isShortLink || hasTag };
   } catch { return null; }
 };
