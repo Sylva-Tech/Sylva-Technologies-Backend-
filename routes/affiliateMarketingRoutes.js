@@ -121,6 +121,17 @@ const validAmazonUrl = (value) => {
   } catch { return false; }
 };
 
+const extractAmazonAsin = (value) => {
+  const input = String(value || '').trim();
+  if (/^[A-Z0-9]{10}$/i.test(input)) return input.toUpperCase();
+  try {
+    const url = new URL(input);
+    if (!validAmazonUrl(input)) return '';
+    const match = url.pathname.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:[/?]|$)/i);
+    return match ? match[1].toUpperCase() : '';
+  } catch { return ''; }
+};
+
 router.get('/public/products', async (req, res) => {
   try {
     const products = await AffiliateProduct.find({ status: { $in: ['ready', 'published'] } })
@@ -266,7 +277,8 @@ router.post('/amazon/search', protect, adminOnly, connectLimiter, async (req, re
 router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, res) => {
   try {
     if (!creatorsConfigured()) return res.status(503).json({ success: false, code: 'AMAZON_CREATORS_API_NOT_CONFIGURED', message: 'Configure your Amazon.com Associates tag and Creators API credentials in Render.' });
-    const asin = String(req.body.asin || '').trim().toUpperCase();
+    const asinInput = String(req.body.asin || '').trim();
+    const asin = extractAmazonAsin(asinInput);
     const title = String(req.body.title || '').trim();
     const description = String(req.body.description || '').trim();
     const imageUrl = String(req.body.imageUrl || '').trim();
@@ -283,7 +295,7 @@ router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, re
     const amazonUrl = item.detailPageURL || ('https://www.amazon.com/dp/' + asin + '?tag=' + encodeURIComponent(amazonTag()));
     const product = await AffiliateProduct.findOneAndUpdate({ asin }, { $set: {
       title, description, imageUrl, pinterestCreativeUrl, amazonUrl, associateTag: amazonTag(), status: 'ready', createdBy: req.user._id,
-    } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    } }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
     return res.status(201).json({ success: true, product, message: 'ASIN verified and your original affiliate recommendation saved.' });
   } catch (error) {
     console.error('[Affiliate] Amazon import failed:', error.message);
@@ -293,12 +305,14 @@ router.post('/amazon/import', protect, adminOnly, connectLimiter, async (req, re
 
 router.post('/amazon/products', protect, adminOnly, async (req, res) => {
   try {
-    const asin = String(req.body.asin || '').trim().toUpperCase();
+    const asinInput = String(req.body.asin || '').trim();
+    let suppliedAffiliateUrl = String(req.body.affiliateUrl || req.body.amazonUrl || '').trim();
+    if (!suppliedAffiliateUrl && validAmazonUrl(asinInput)) suppliedAffiliateUrl = asinInput;
+    const asin = extractAmazonAsin(asinInput) || extractAmazonAsin(suppliedAffiliateUrl);
     const title = String(req.body.title || '').trim();
     const description = String(req.body.description || '').trim();
     const imageUrl = String(req.body.imageUrl || '').trim();
     const pinterestCreativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
-    const suppliedAffiliateUrl = String(req.body.affiliateUrl || req.body.amazonUrl || '').trim();
     const fulfillmentStatus = ['amazon', 'seller', 'unknown'].includes(req.body.fulfillmentStatus) ? req.body.fulfillmentStatus : 'unknown';
     const sellerName = String(req.body.sellerName || '').trim().slice(0, 120);
     if (!/^[A-Z0-9]{10}$/.test(asin)) return res.status(400).json({ success: false, message: 'Enter a valid 10-character Amazon ASIN.' });
