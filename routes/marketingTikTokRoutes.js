@@ -189,7 +189,7 @@ router.get('/callback', oauthLimiter, async (req, res) => {
           lastRefreshedAt: null,
         },
       },
-      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+      { returnDocument: 'after', upsert: true, runValidators: true, setDefaultsOnInsert: true }
     );
     return res.redirect(frontendResult('connected'));
   } catch (error) {
