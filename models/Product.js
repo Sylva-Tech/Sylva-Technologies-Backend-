@@ -110,6 +110,14 @@ const productSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // Optional product-specific external / affiliate destination.
+    affiliateUrl: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 2000,
+    },
+
     // Admin-managed search and promotion copy must persist with product edits.
     seoTitle: {
       type: String,
