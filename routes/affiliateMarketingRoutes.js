@@ -371,6 +371,57 @@ router.post('/amazon/products', protect, adminOnly, async (req, res) => {
   }
 });
 
+router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid affiliate product ID.' });
+    }
+    const product = await AffiliateProduct.findById(req.params.id);
+    if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
+
+    // ASIN and source are immutable: editing must never silently change the product identity.
+    const title = String(req.body.title ?? product.title).trim();
+    const description = String(req.body.description ?? product.description).trim();
+    const imageUrl = String(req.body.imageUrl ?? product.imageUrl).trim();
+    const affiliateUrl = String(req.body.affiliateUrl ?? req.body.amazonUrl ?? product.amazonUrl).trim();
+    const fulfillmentStatus = ['amazon', 'seller', 'unknown'].includes(req.body.fulfillmentStatus)
+      ? req.body.fulfillmentStatus
+      : product.fulfillmentStatus;
+    const sellerName = String(req.body.sellerName ?? product.sellerName).trim().slice(0, 120);
+
+    if (!title || title.length > 200) return res.status(400).json({ success: false, message: 'Enter a product title of up to 200 characters.' });
+    if (description.length > 2000) return res.status(400).json({ success: false, message: 'Description must be 2,000 characters or fewer.' });
+    if (!validAmazonUrl(affiliateUrl)) return res.status(400).json({ success: false, message: 'Use a valid HTTPS Amazon Associates product link.' });
+    if (imageUrl) {
+      let image;
+      try { image = new URL(imageUrl); } catch { return res.status(400).json({ success: false, message: 'Image URL is invalid.' }); }
+      if (image.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Image URLs must use HTTPS.' });
+    }
+
+    product.title = title;
+    product.description = description;
+    product.imageUrl = imageUrl;
+    product.amazonUrl = affiliateUrl;
+    product.affiliateLinkSource = affiliateUrl === product.amazonUrl ? product.affiliateLinkSource : 'manual';
+    product.associateTag = amazonTag();
+    product.fulfillmentStatus = fulfillmentStatus;
+    product.fulfillmentVerifiedAt = fulfillmentStatus === 'amazon' ? (product.fulfillmentVerifiedAt || new Date()) : null;
+    product.sellerName = sellerName;
+    if (product.pinterest?.status !== 'published') product.status = imageUrl ? 'ready' : 'draft';
+    await product.save();
+
+    return res.json({
+      success: true,
+      product,
+      message: 'Amazon affiliate product updated and saved.',
+      pinterestLinkNeedsRefresh: product.pinterest?.status === 'published' && product.pinterest?.destinationUrl !== affiliateUrl,
+    });
+  } catch (error) {
+    console.error('[Affiliate] Product update failed:', error);
+    return res.status(500).json({ success: false, message: 'Unable to update the affiliate product.' });
+  }
+});
+
 router.get('/amazon/products', protect, adminOnly, async (req, res) => {
   try {
     const products = await AffiliateProduct.find({ status: mongoose.trusted({ $ne: 'archived' }) }).sort({ updatedAt: -1 }).limit(100).lean();
