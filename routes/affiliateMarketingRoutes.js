@@ -655,7 +655,7 @@ function buildPinterestDescription(product) {
 
   const productCopy = supplied
     ? title + '. ' + supplied
-    : 'Discover ' + title + '. Visit Amazon to view the product details and current availability.';
+    : 'Discover ' + title + '. Visit the Sylva Technologies shop to explore this product and other available products.';
   const suffix = '\n\n#CommissionsEarned';
   return productCopy.slice(0, 800 - suffix.length).trim() + suffix;
 }
@@ -677,12 +677,11 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     let parsedPinImage;
     try { parsedPinImage = new URL(pinImageUrl); } catch { return res.status(400).json({ success: false, message: 'The selected Pinterest image URL is invalid.' }); }
     if (parsedPinImage.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest image URLs must use HTTPS.' });
-    const amazonDestinationUrl = String(product.amazonUrl || '').trim();
-    const destinationCheck = parseAffiliateUrl(amazonDestinationUrl);
-    if (product.source !== 'amazon-us' || !/^[A-Z0-9]{10}$/.test(String(product.asin || '')) || !destinationCheck?.ready) return res.status(400).json({ success: false, code: 'AMAZON_COMMISSION_LINK_REQUIRED', message: 'Pinterest publishing is blocked until this product has a valid SiteStripe commission URL: an amzn.to/link.amazon short link or an Amazon.com URL with tag=.' });
+    const shopDestinationUrl = 'https://www.sylvatechnologies.co.ke/shop';
+    if (product.source !== 'amazon-us' || !/^[A-Z0-9]{10}$/.test(String(product.asin || ''))) return res.status(400).json({ success: false, code: 'AMAZON_PRODUCT_REQUIRED', message: 'Only registered Amazon Affiliate Centre products can be published from this workflow.' });
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before publishing.' });
-    // The Pin destination is the exact product-specific SiteStripe URL. Never use a Sylva URL here.
+    // The Pin destination for Amazon Affiliate Centre products is https://www.sylvatechnologies.co.ke/shop.
     const description = buildPinterestDescription(product);
     const altText = (String(product.title || 'Amazon product') + ' product image').slice(0, 500);
     const existingPinId = String(product.pinterest?.pinId || '').trim();
@@ -699,7 +698,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
           signal: AbortSignal.timeout(15000),
         });
         const existingData = await existingResponse.json().catch(() => ({}));
-        if (existingResponse.ok && existingData.link === amazonDestinationUrl) {
+        if (existingResponse.ok && existingData.link === shopDestinationUrl) {
           product.pinterest = {
             boardId: existingData.board_id || product.pinterest.boardId || boardId,
             destinationUrl: existingData.link,
@@ -715,7 +714,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
             success: true,
             product,
             pin: existingData,
-            message: 'This product already has a Pinterest Pin whose Website destination is the exact Amazon SiteStripe URL.',
+            message: 'This product already has a Pinterest Pin whose Website destination is the Sylva shop page.',
           });
         }
       } catch (lookupError) {
@@ -728,7 +727,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
       title: String(product.title || '').slice(0, 100),
       description,
       alt_text: altText,
-      link: amazonDestinationUrl,
+      link: shopDestinationUrl,
       media_source: { source_type: 'image_url', url: pinImageUrl, is_standard: true },
     };
     const response = await fetch('https://api.pinterest.com/v5/pins', {
@@ -742,7 +741,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
       product.pinterest.status = 'failed';
       product.pinterest.lastError = 'Pinterest API rejected Pin creation (HTTP ' + response.status + ').';
       await product.save();
-      return res.status(502).json({ success: false, code: 'PINTEREST_PIN_CREATE_FAILED', message: 'Pinterest could not publish a new Pin with the Amazon SiteStripe destination. The existing Pin has been left unchanged. Check Pinterest API access and try again.' });
+      return res.status(502).json({ success: false, code: 'PINTEREST_PIN_CREATE_FAILED', message: 'Pinterest could not publish a new Pin linking to the Sylva shop page. The existing Pin has been left unchanged. Check Pinterest API access and try again.' });
     }
     const savedPinId = data.id || '';
     let confirmedPin = data;
@@ -759,16 +758,16 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
         return res.status(502).json({ success: false, code: 'PINTEREST_DESTINATION_UNVERIFIED', message: 'Pinterest accepted the Pin request, but Sylva could not verify its saved destination. Check the Pin before sharing it.' });
       }
     }
-    if (!confirmedPin.link || !validAmazonUrl(confirmedPin.link) || confirmedPin.link !== amazonDestinationUrl) {
+    if (!confirmedPin.link || confirmedPin.link !== shopDestinationUrl) {
       product.pinterest.status = 'failed';
-      product.pinterest.lastError = 'Pinterest did not confirm the exact saved SiteStripe destination URL.';
+      product.pinterest.lastError = 'Pinterest did not confirm the Sylva shop page destination.';
       await product.save();
-      return res.status(502).json({ success: false, code: 'PINTEREST_DESTINATION_NOT_EXACT', message: 'Pinterest did not confirm the exact product SiteStripe URL. The Pin was not marked as published; check the destination in Pinterest.' });
+      return res.status(502).json({ success: false, code: 'PINTEREST_DESTINATION_NOT_EXACT', message: 'Pinterest did not confirm the Sylva shop page destination. The Pin was not marked as published; check the destination in Pinterest.' });
     }
     product.pinterest = { boardId, destinationUrl: confirmedPin.link, pinId: savedPinId, pinUrl: savedPinId ? 'https://www.pinterest.com/pin/' + savedPinId + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
     product.status = 'published';
     await product.save();
-    return res.json({ success: true, product, pin: data, message: existingPinId ? 'Published a new Pinterest Pin with the exact Amazon SiteStripe destination. The older Pin remains on Pinterest and should be deleted there if it still points to Sylva.' : 'Published a product-specific Pinterest Pin with the exact Amazon SiteStripe destination.' });
+    return res.json({ success: true, product, pin: data, message: existingPinId ? 'Published a new Pinterest Pin linking to the Sylva shop page. The older Pin remains on Pinterest and should be deleted there if it points elsewhere.' : 'Published a product-specific Pinterest Pin linking to the Sylva shop page.' });
   } catch (error) {
     return res.status(502).json({ success: false, message: error.message || 'Unable to publish Pinterest Pin.' });
   }
