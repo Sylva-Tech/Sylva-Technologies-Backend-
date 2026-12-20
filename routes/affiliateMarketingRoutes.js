@@ -584,6 +584,18 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
   }
 });
 
+router.delete('/amazon/products/:id', protect, adminOnly, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid affiliate product ID.' });
+    const product = await AffiliateProduct.findByIdAndDelete(req.params.id);
+    if (!product) return res.status(404).json({ success: false, message: 'Amazon affiliate product not found.' });
+    return res.json({ success: true, message: 'Amazon affiliate product deleted from Sylva. Any Pinterest Pin already published remains on Pinterest until removed there separately.' });
+  } catch (error) {
+    console.error('[Affiliate] Amazon product delete failed:', error);
+    return res.status(500).json({ success: false, message: 'Unable to delete this Amazon affiliate product.' });
+  }
+});
+
 router.get('/amazon/products', protect, adminOnly, async (req, res) => {
   try {
     const products = await AffiliateProduct.find({ status: mongoose.trusted({ $ne: 'archived' }) }).sort({ updatedAt: -1 }).limit(100).lean();
@@ -614,14 +626,21 @@ router.post('/pinterest/creative-upload', protect, adminOnly, connectLimiter, pi
 
 router.patch('/amazon/products/:id/pinterest-creative', protect, adminOnly, async (req, res) => {
   try {
-    const creativeUrl = String(req.body.pinterestCreativeUrl || '').trim();
-    let parsed;
-    try { parsed = new URL(creativeUrl); } catch { return res.status(400).json({ success: false, message: 'Enter a valid original creative URL.' }); }
-    if (parsed.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest creative URLs must use HTTPS.' });
-    const product = await AffiliateProduct.findByIdAndUpdate(req.params.id, { $set: { pinterestCreativeUrl: creativeUrl } }, { returnDocument: 'after', runValidators: true });
+    const submitted = Array.isArray(req.body.pinterestCreativeUrls)
+      ? req.body.pinterestCreativeUrls.map(value => String(value || '').trim()).filter(Boolean)
+      : [String(req.body.pinterestCreativeUrl || '').trim()].filter(Boolean);
+    if (!submitted.length || submitted.length > 3) return res.status(400).json({ success: false, message: 'Save between one and three Pinterest creative URLs.' });
+    for (const creativeUrl of submitted) {
+      let parsed;
+      try { parsed = new URL(creativeUrl); } catch { return res.status(400).json({ success: false, message: 'Each Pinterest creative must be a valid HTTPS URL.' }); }
+      if (parsed.protocol !== 'https:') return res.status(400).json({ success: false, message: 'Pinterest creative URLs must use HTTPS.' });
+    }
+    const product = await AffiliateProduct.findByIdAndUpdate(req.params.id, {
+      $set: { pinterestCreativeUrl: submitted[0], pinterestCreatives: submitted },
+    }, { returnDocument: 'after', runValidators: true });
     if (!product) return res.status(404).json({ success: false, message: 'Affiliate product not found.' });
-    return res.json({ success: true, product, message: 'Pinterest creative saved.' });
-  } catch { return res.status(500).json({ success: false, message: 'Unable to save Pinterest creative.' }); }
+    return res.json({ success: true, product, message: submitted.length + ' Pinterest design(s) saved for admin review.' });
+  } catch { return res.status(500).json({ success: false, message: 'Unable to save Pinterest creatives.' }); }
 });
 
 function buildPinterestDescription(product) {
@@ -648,7 +667,12 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const boardId = String(req.body.boardId || '').trim();
     if (!boardId) return res.status(400).json({ success: false, message: 'Select a Pinterest board.' });
     const imageSource = req.body.imageSource === 'original' ? 'original' : 'creative';
-    const pinImageUrl = imageSource === 'original' ? String(product.imageUrl || '').trim() : String(product.pinterestCreativeUrl || '').trim();
+    const requestedCreativeUrl = String(req.body.creativeUrl || '').trim();
+    const savedCreatives = Array.isArray(product.pinterestCreatives) && product.pinterestCreatives.length
+      ? product.pinterestCreatives.map(value => String(value || '').trim())
+      : [String(product.pinterestCreativeUrl || '').trim()].filter(Boolean);
+    const pinImageUrl = imageSource === 'original' ? String(product.imageUrl || '').trim()
+      : (requestedCreativeUrl && savedCreatives.includes(requestedCreativeUrl) ? requestedCreativeUrl : savedCreatives[0] || '');
     if (!pinImageUrl) return res.status(400).json({ success: false, message: imageSource === 'original' ? 'This product has no original promotional image. Add an image you own or are licensed to use, or select a generated Sylva design.' : 'Generate and approve a Sylva Pinterest design first, or choose the original promotional image.' });
     let parsedPinImage;
     try { parsedPinImage = new URL(pinImageUrl); } catch { return res.status(400).json({ success: false, message: 'The selected Pinterest image URL is invalid.' }); }
