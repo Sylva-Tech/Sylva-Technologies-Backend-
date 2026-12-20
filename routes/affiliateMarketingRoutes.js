@@ -686,22 +686,53 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const description = buildPinterestDescription(product);
     const altText = (String(product.title || 'Amazon product') + ' product image').slice(0, 500);
     const existingPinId = String(product.pinterest?.pinId || '').trim();
-    const isUpdatingExistingPin = Boolean(existingPinId);
+    const pinterestToken = await getPinterestAccessToken(connection);
+
+    // Pinterest's Update Pin endpoint is a restricted beta for some developer apps.
+    // Check the saved Pin first. Reuse it only when its actual destination is already
+    // this exact Amazon URL; otherwise create a fresh Pin with the Amazon URL. This
+    // avoids leaving a Sylva destination in place when PATCH is unavailable.
+    if (existingPinId) {
+      try {
+        const existingResponse = await fetch('https://api.pinterest.com/v5/pins/' + encodeURIComponent(existingPinId), {
+          headers: { Authorization: 'Bearer ' + pinterestToken },
+          signal: AbortSignal.timeout(15000),
+        });
+        const existingData = await existingResponse.json().catch(() => ({}));
+        if (existingResponse.ok && existingData.link === amazonDestinationUrl) {
+          product.pinterest = {
+            boardId: existingData.board_id || product.pinterest.boardId || boardId,
+            destinationUrl: existingData.link,
+            pinId: existingPinId,
+            pinUrl: 'https://www.pinterest.com/pin/' + existingPinId + '/',
+            publishedAt: product.pinterest.publishedAt || new Date(),
+            status: 'published',
+            lastError: '',
+          };
+          product.status = 'published';
+          await product.save();
+          return res.json({
+            success: true,
+            product,
+            pin: existingData,
+            message: 'This product already has a Pinterest Pin whose Website destination is the exact Amazon SiteStripe URL.',
+          });
+        }
+      } catch (lookupError) {
+        console.warn('[Affiliate] Existing Pinterest Pin could not be checked; creating a new Amazon-linked Pin:', lookupError.message);
+      }
+    }
+
     const pinPayload = {
       board_id: boardId,
       title: String(product.title || '').slice(0, 100),
       description,
       alt_text: altText,
       link: amazonDestinationUrl,
-      // Pinterest Update Pin does not accept media_source. Include the image only
-      // when creating a new Pin; PATCH updates its title, description and link.
-      ...(!isUpdatingExistingPin ? { media_source: { source_type: 'image_url', url: pinImageUrl, is_standard: true } } : {}),
+      media_source: { source_type: 'image_url', url: pinImageUrl, is_standard: true },
     };
-    const pinterestToken = await getPinterestAccessToken(connection);
-    const response = await fetch(isUpdatingExistingPin
-      ? 'https://api.pinterest.com/v5/pins/' + encodeURIComponent(existingPinId)
-      : 'https://api.pinterest.com/v5/pins', {
-      method: isUpdatingExistingPin ? 'PATCH' : 'POST',
+    const response = await fetch('https://api.pinterest.com/v5/pins', {
+      method: 'POST',
       headers: { Authorization: 'Bearer ' + pinterestToken, 'Content-Type': 'application/json' },
       body: JSON.stringify(pinPayload),
       signal: AbortSignal.timeout(25000),
@@ -709,11 +740,11 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       product.pinterest.status = 'failed';
-      product.pinterest.lastError = 'Pinterest API rejected the ' + (isUpdatingExistingPin ? 'Pin update' : 'Pin creation') + ' (HTTP ' + response.status + ').';
+      product.pinterest.lastError = 'Pinterest API rejected Pin creation (HTTP ' + response.status + ').';
       await product.save();
-      return res.status(502).json({ success: false, code: 'PINTEREST_PIN_UPDATE_FAILED', message: 'Pinterest could not ' + (isUpdatingExistingPin ? 'update the existing Pin' : 'publish this Pin') + '. The previous Pin was not replaced. Check Pinterest API access and the stored Pin ID.' });
+      return res.status(502).json({ success: false, code: 'PINTEREST_PIN_CREATE_FAILED', message: 'Pinterest could not publish a new Pin with the Amazon SiteStripe destination. The existing Pin has been left unchanged. Check Pinterest API access and try again.' });
     }
-    const savedPinId = data.id || existingPinId;
+    const savedPinId = data.id || '';
     let confirmedPin = data;
     if (!confirmedPin.link && savedPinId) {
       const verifyResponse = await fetch('https://api.pinterest.com/v5/pins/' + encodeURIComponent(savedPinId), {
@@ -737,7 +768,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     product.pinterest = { boardId, destinationUrl: confirmedPin.link, pinId: savedPinId, pinUrl: savedPinId ? 'https://www.pinterest.com/pin/' + savedPinId + '/' : '', publishedAt: new Date(), status: 'published', lastError: '' };
     product.status = 'published';
     await product.save();
-    return res.json({ success: true, product, pin: data, message: isUpdatingExistingPin ? 'Updated the existing Pin title, product description and Amazon affiliate destination. Pinterest does not allow changing the image through this update request; publish a new Pin to use a different image.' : 'Published a product-specific Pinterest Pin with the Amazon affiliate destination.' });
+    return res.json({ success: true, product, pin: data, message: existingPinId ? 'Published a new Pinterest Pin with the exact Amazon SiteStripe destination. The older Pin remains on Pinterest and should be deleted there if it still points to Sylva.' : 'Published a product-specific Pinterest Pin with the exact Amazon SiteStripe destination.' });
   } catch (error) {
     return res.status(502).json({ success: false, message: error.message || 'Unable to publish Pinterest Pin.' });
   }
