@@ -22,6 +22,8 @@ const affiliateProductSchema = new mongoose.Schema({
   fulfillmentVerifiedAt: { type: Date, default: null },
   sellerName: { type: String, default: '', trim: true, maxlength: 120 },
   status: { type: String, enum: ['draft', 'ready', 'published', 'archived'], default: 'draft' },
+  featured: { type: Boolean, default: false },
+  dailyOffer: { type: Boolean, default: false },
   pinterest: {
     boardId: { type: String, default: '' },
     destinationUrl: { type: String, default: '' },
