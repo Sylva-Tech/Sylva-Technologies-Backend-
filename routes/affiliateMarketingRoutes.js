@@ -169,8 +169,8 @@ const extractAmazonAsin = (value) => {
 router.get('/public/products', async (req, res) => {
   try {
     const products = await AffiliateProduct.find({ status: mongoose.trusted({ $in: ['ready', 'published'] }) })
-      .select('asin title description imageUrl amazonUrl status fulfillmentStatus sellerName updatedAt')
-      .sort({ updatedAt: -1 }).limit(60).lean();
+      .select('asin title description imageUrl amazonUrl status fulfillmentStatus sellerName featured dailyOffer updatedAt')
+      .sort({ featured: -1, dailyOffer: -1, updatedAt: -1 }).limit(200).lean();
     return res.json({ success: true, products });
   } catch (error) {
     console.error('[Affiliate] Public recommendations query failed:', error);
@@ -555,6 +555,8 @@ router.patch('/amazon/products/:id', protect, adminOnly, async (req, res) => {
     }
 
     const affiliateUrlChanged = affiliateUrl !== product.amazonUrl;
+    if (Object.prototype.hasOwnProperty.call(req.body, 'featured')) product.featured = req.body.featured === true || req.body.featured === 'true';
+    if (Object.prototype.hasOwnProperty.call(req.body, 'dailyOffer')) product.dailyOffer = req.body.dailyOffer === true || req.body.dailyOffer === 'true';
     product.title = title;
     product.description = description;
     product.imageUrl = imageUrl;
