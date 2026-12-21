@@ -600,7 +600,9 @@ router.delete('/amazon/products/:id', protect, adminOnly, async (req, res) => {
 
 router.get('/amazon/products', protect, adminOnly, async (req, res) => {
   try {
-    const products = await AffiliateProduct.find({ status: mongoose.trusted({ $ne: 'archived' }) }).sort({ updatedAt: -1 }).limit(100).lean();
+    const requestedLimit = Number(req.query.limit || 200);
+    const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(250, requestedLimit)) : 200;
+    const products = await AffiliateProduct.find({ status: mongoose.trusted({ $ne: 'archived' }) }).sort({ updatedAt: -1 }).limit(limit).lean();
     return res.json({ success: true, products });
   } catch (error) {
     console.error('[Affiliate] Admin products query failed:', error);
