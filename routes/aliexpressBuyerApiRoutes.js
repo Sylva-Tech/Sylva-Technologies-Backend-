@@ -1022,11 +1022,14 @@ router.get('/catalog/ai/status', protect, adminOnly, async (req, res) => {
     AliExpressCatalogProduct.countDocuments({ 'aiContentDraft.status': 'generated' }),
     AliExpressCatalogProduct.countDocuments({ 'aiContentDraft.status': 'failed' }),
   ]);
-  const configured = Boolean(String(process.env.OLLAMA_BASE_URL||'').trim());
+  const localOllamaConfigured = Boolean(String(process.env.OLLAMA_BASE_URL || '').trim());
+  const remoteWorkerConfigured = Boolean(String(process.env.SYLVA_AI_REMOTE_WORKER_SECRET || '').trim());
+  const configured = localOllamaConfigured || remoteWorkerConfigured;
   return res.set('Cache-Control', 'no-store, private').json({
     success: true,
     data: {
       configured, providerStatus: configured ? 'available' : 'not_configured',
+      workerMode: remoteWorkerConfigured ? 'remote-local-ollama' : localOllamaConfigured ? 'render-ollama' : 'not_configured',
       provider: 'sylva', model: String(process.env.OLLAMA_MODEL || 'qwen2.5:3b'),
       scope: 'product_content_only', automaticEnrichmentAfterSync: true,
       workerIntervalSeconds: Math.max(10, Math.min(60, Math.round((Number.parseInt(process.env.SYLVA_AI_WORKER_INTERVAL_MS, 10) || 15000) / 1000))),
@@ -1851,6 +1854,12 @@ router.post('/catalog/sync', protect, adminOnly, limiter, async (req, res) => {
     connection.catalogLastSyncAt = now;
     connection.catalogLastSyncCount = operations.length;
     await connection.save();
+    const syncedProductIds = operations.map((operation) => String(operation.updateOne.filter.providerProductId));
+    const aiDraftCounts = await AliExpressCatalogProduct.collection.aggregate([
+      { $match: { providerProductId: { $in: syncedProductIds } } },
+      { $group: { _id: '$aiContentDraft.status', count: { $sum: 1 } } },
+    ]).toArray();
+    const aiQueue = Object.fromEntries(aiDraftCounts.map((item) => [item._id || 'not_generated', item.count]));
 
     return res.json({
       success: true,
@@ -1865,6 +1874,14 @@ router.post('/catalog/sync', protect, adminOnly, limiter, async (req, res) => {
         failedProductDetails: failures.length,
       },
       imported: operations.length,
+      aiContent: {
+        pending: Number(aiQueue.pending || 0) + Number(aiQueue.not_generated || 0),
+        processing: Number(aiQueue.processing || 0),
+        generated: Number(aiQueue.generated || 0),
+        failed: Number(aiQueue.failed || 0),
+        automatic: true,
+        requiresAdminReview: true,
+      },
       productsWithImages: operations.length - failures.filter((item) => item.reason === 'Product detail response did not contain usable product images.').length,
       failed: failures.slice(0, 10),
       nextSearchId: cursor || null,
