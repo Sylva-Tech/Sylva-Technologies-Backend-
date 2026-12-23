@@ -746,10 +746,33 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
+      const apiError = data.error || data;
+      const apiErrorCode = String(apiError.code || apiError.error_code || data.code || '').slice(0, 100);
+      const apiErrorMessage = String(apiError.message || apiError.error_description || data.message || data.error_description || '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+        .slice(0, 500);
+      const apiErrorDetail = [
+        'Pinterest API HTTP ' + response.status,
+        apiErrorCode ? '(' + apiErrorCode + ')' : '',
+        apiErrorMessage ? ': ' + apiErrorMessage : '',
+      ].join(' ').trim();
       product.pinterest.status = 'failed';
-      product.pinterest.lastError = 'Pinterest API rejected Pin creation (HTTP ' + response.status + ').';
+      product.pinterest.lastError = apiErrorDetail;
       await product.save();
-      return res.status(502).json({ success: false, code: 'PINTEREST_PIN_CREATE_FAILED', message: 'Pinterest could not publish a new Pin with the Amazon SiteStripe destination. The existing Pin has been left unchanged. Check Pinterest API access and try again.' });
+      console.error('[Affiliate] Pinterest Pin creation rejected:', JSON.stringify({
+        status: response.status,
+        code: apiErrorCode || null,
+        message: apiErrorMessage || null,
+      }));
+      return res.status(502).json({
+        success: false,
+        code: 'PINTEREST_PIN_CREATE_FAILED',
+        pinterestHttpStatus: response.status,
+        pinterestErrorCode: apiErrorCode || null,
+        message: 'Pinterest rejected this Pin request. The existing Pin was left unchanged. ' + apiErrorDetail,
+      });
     }
     const savedPinId = data.id || '';
     let confirmedPin = data;
