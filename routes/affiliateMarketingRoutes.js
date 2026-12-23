@@ -65,7 +65,7 @@ async function getPinterestAccessToken(connection) {
   }
   if (!connection.refreshTokenEncrypted) throw new Error('Pinterest access token expired. Reconnect the Pinterest account.');
   const credentials = Buffer.from(pinterestClientId() + ':' + pinterestClientSecret()).toString('base64');
-  const response = await fetch('https://api.pinterest.com/v5/oauth/token', {
+  const response = await fetch(pinterestApiBaseUrl() + '/v5/oauth/token', {
     method: 'POST',
     headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: decrypt(connection.refreshTokenEncrypted) }),
@@ -81,6 +81,13 @@ async function getPinterestAccessToken(connection) {
   return data.access_token;
 }
 
+const pinterestApiBaseUrl = () => {
+  const configured = String(process.env.PINTEREST_API_BASE_URL || 'https://api-sandbox.pinterest.com').trim().replace(/\/+$/, '');
+  if (!['https://api-sandbox.pinterest.com', 'https://api.pinterest.com'].includes(configured)) {
+    throw new Error('PINTEREST_API_BASE_URL must be https://api-sandbox.pinterest.com or https://api.pinterest.com.');
+  }
+  return configured;
+};
 const pinterestClientId = () => process.env.PINTEREST_CLIENT_ID || process.env.PINTEREST_APP_ID || '';
 const pinterestClientSecret = () => process.env.PINTEREST_CLIENT_SECRET || process.env.PINTEREST_APP_SECRET || '';
 const pinterestConfigured = () => Boolean(
@@ -243,7 +250,7 @@ router.get('/pinterest/callback', async (req, res) => {
     const record = await PinterestOAuthState.findOneAndDelete({ stateHash });
     if (!record || record.expiresAt <= new Date()) return res.status(400).send('Pinterest authorization session expired. Return to Sylva Admin and reconnect.');
     const credentials = Buffer.from(pinterestClientId() + ':' + pinterestClientSecret()).toString('base64');
-    const tokenResponse = await fetch('https://api.pinterest.com/v5/oauth/token', {
+    const tokenResponse = await fetch(pinterestApiBaseUrl() + '/v5/oauth/token', {
       method: 'POST',
       headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: process.env.PINTEREST_REDIRECT_URI }),
@@ -251,7 +258,7 @@ router.get('/pinterest/callback', async (req, res) => {
     });
     const token = await tokenResponse.json().catch(() => ({}));
     if (!tokenResponse.ok || !token.access_token) throw new Error('Pinterest token exchange failed with status ' + tokenResponse.status);
-    const profileResponse = await fetch('https://api.pinterest.com/v5/user_account', { headers: { Authorization: 'Bearer ' + token.access_token }, signal: AbortSignal.timeout(15000) });
+    const profileResponse = await fetch(pinterestApiBaseUrl() + '/v5/user_account', { headers: { Authorization: 'Bearer ' + token.access_token }, signal: AbortSignal.timeout(15000) });
     const profile = await profileResponse.json().catch(() => ({}));
     await PinterestConnection.findOneAndUpdate({ provider: 'pinterest' }, { $set: {
       status: 'connected',
@@ -281,7 +288,7 @@ router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
   try {
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before loading boards.' });
-    const response = await fetch('https://api.pinterest.com/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection) }, signal: AbortSignal.timeout(20000) });
+    const response = await fetch(pinterestApiBaseUrl() + '/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection) }, signal: AbortSignal.timeout(20000) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) return res.status(response.status).json({ success: false, message: 'Pinterest could not load boards.' });
     return res.json({ success: true, boards: data.items || [], bookmark: data.bookmark || null });
@@ -701,7 +708,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     // avoids leaving a Sylva destination in place when PATCH is unavailable.
     if (existingPinId) {
       try {
-        const existingResponse = await fetch('https://api.pinterest.com/v5/pins/' + encodeURIComponent(existingPinId), {
+        const existingResponse = await fetch(pinterestApiBaseUrl() + '/v5/pins/' + encodeURIComponent(existingPinId), {
           headers: { Authorization: 'Bearer ' + pinterestToken },
           signal: AbortSignal.timeout(15000),
         });
@@ -738,7 +745,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
       link: amazonDestinationUrl,
       media_source: { source_type: 'image_url', url: pinImageUrl, is_standard: true },
     };
-    const response = await fetch('https://api.pinterest.com/v5/pins', {
+    const response = await fetch(pinterestApiBaseUrl() + '/v5/pins', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + pinterestToken, 'Content-Type': 'application/json' },
       body: JSON.stringify(pinPayload),
@@ -777,7 +784,7 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
     const savedPinId = data.id || '';
     let confirmedPin = data;
     if (!confirmedPin.link && savedPinId) {
-      const verifyResponse = await fetch('https://api.pinterest.com/v5/pins/' + encodeURIComponent(savedPinId), {
+      const verifyResponse = await fetch(pinterestApiBaseUrl() + '/v5/pins/' + encodeURIComponent(savedPinId), {
         headers: { Authorization: 'Bearer ' + pinterestToken },
         signal: AbortSignal.timeout(20000),
       });
