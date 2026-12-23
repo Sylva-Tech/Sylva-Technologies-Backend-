@@ -260,6 +260,11 @@ router.get('/pinterest/callback', async (req, res) => {
     if (!tokenResponse.ok || !token.access_token) throw new Error('Pinterest token exchange failed with status ' + tokenResponse.status);
     const profileResponse = await fetch(pinterestApiBaseUrl() + '/v5/user_account', { headers: { Authorization: 'Bearer ' + token.access_token }, signal: AbortSignal.timeout(15000) });
     const profile = await profileResponse.json().catch(() => ({}));
+    if (!profileResponse.ok || !profile.id || !profile.username) {
+      const apiError = profile.error || profile;
+      const detail = String(apiError.message || apiError.error_description || 'Pinterest did not return a valid account profile.').replace(/[\\r\\n\\t]+/g, ' ').slice(0, 300);
+      throw new Error('Pinterest account verification failed (HTTP ' + profileResponse.status + '): ' + detail);
+    }
     await PinterestConnection.findOneAndUpdate({ provider: 'pinterest' }, { $set: {
       status: 'connected',
       accountId: String(profile.id || ''),
@@ -288,12 +293,30 @@ router.get('/pinterest/boards', protect, adminOnly, async (req, res) => {
   try {
     const connection = await PinterestConnection.findOne({ provider: 'pinterest' }).select('+accessTokenEncrypted +refreshTokenEncrypted');
     if (!connection || connection.status !== 'connected' || !connection.accessTokenEncrypted) return res.status(409).json({ success: false, message: 'Connect Pinterest before loading boards.' });
-    const response = await fetch(pinterestApiBaseUrl() + '/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection) }, signal: AbortSignal.timeout(20000) });
+    const apiBaseUrl = pinterestApiBaseUrl();
+    const response = await fetch(apiBaseUrl + '/v5/boards?page_size=100', { headers: { Authorization: 'Bearer ' + await getPinterestAccessToken(connection) }, signal: AbortSignal.timeout(20000) });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) return res.status(response.status).json({ success: false, message: 'Pinterest could not load boards.' });
-    return res.json({ success: true, boards: data.items || [], bookmark: data.bookmark || null });
+    if (!response.ok) {
+      const apiError = data.error || data;
+      const code = String(apiError.code || apiError.error_code || data.code || '').slice(0, 100);
+      const detail = String(apiError.message || apiError.error_description || data.message || 'Pinterest rejected the board-list request.')
+        .replace(/[\\r\\n\\t]+/g, ' ').replace(/\\s{2,}/g, ' ').trim().slice(0, 400);
+      console.error('[Affiliate] Pinterest board listing rejected:', JSON.stringify({ status: response.status, code: code || null, message: detail, environment: apiBaseUrl.includes('sandbox') ? 'sandbox' : 'production' }));
+      return res.status(502).json({
+        success: false,
+        code: 'PINTEREST_BOARDS_FETCH_FAILED',
+        pinterestHttpStatus: response.status,
+        pinterestErrorCode: code || null,
+        environment: apiBaseUrl.includes('sandbox') ? 'sandbox' : 'production',
+        message: 'Pinterest could not load boards (HTTP ' + response.status + (code ? ', code ' + code : '') + '): ' + detail,
+      });
+    }
+    const boards = Array.isArray(data.items) ? data.items : [];
+    console.info('[Affiliate] Pinterest boards loaded:', JSON.stringify({ count: boards.length, environment: apiBaseUrl.includes('sandbox') ? 'sandbox' : 'production', username: connection.username || null }));
+    return res.json({ success: true, boards, bookmark: data.bookmark || null, environment: apiBaseUrl.includes('sandbox') ? 'sandbox' : 'production' });
   } catch (error) {
-    return res.status(502).json({ success: false, message: error.message || 'Unable to load Pinterest boards.' });
+    console.error('[Affiliate] Pinterest board listing failed:', error.message);
+    return res.status(502).json({ success: false, code: 'PINTEREST_BOARDS_FETCH_FAILED', message: error.message || 'Unable to load Pinterest boards.' });
   }
 });
 
