@@ -749,8 +749,8 @@ router.post('/amazon/products/:id/pinterest', protect, adminOnly, connectLimiter
       const apiError = data.error || data;
       const apiErrorCode = String(apiError.code || apiError.error_code || data.code || '').slice(0, 100);
       const apiErrorMessage = String(apiError.message || apiError.error_description || data.message || data.error_description || '')
-        .replace(/[\\r\\n\\t]+/g, ' ')
-        .replace(/\\s{2,}/g, ' ')
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
         .trim()
         .slice(0, 500);
       const apiErrorDetail = [
