@@ -64,7 +64,7 @@ async function getPinterestAccessToken(connection) {
     return decrypt(connection.accessTokenEncrypted);
   }
   if (!connection.refreshTokenEncrypted) throw new Error('Pinterest access token expired. Reconnect the Pinterest account.');
-  const credentials = Buffer.from(process.env.PINTEREST_CLIENT_ID + ':' + process.env.PINTEREST_CLIENT_SECRET).toString('base64');
+  const credentials = Buffer.from(pinterestClientId() + ':' + pinterestClientSecret()).toString('base64');
   const response = await fetch('https://api.pinterest.com/v5/oauth/token', {
     method: 'POST',
     headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -81,9 +81,11 @@ async function getPinterestAccessToken(connection) {
   return data.access_token;
 }
 
+const pinterestClientId = () => process.env.PINTEREST_CLIENT_ID || process.env.PINTEREST_APP_ID || '';
+const pinterestClientSecret = () => process.env.PINTEREST_CLIENT_SECRET || process.env.PINTEREST_APP_SECRET || '';
 const pinterestConfigured = () => Boolean(
-  process.env.PINTEREST_CLIENT_ID &&
-  process.env.PINTEREST_CLIENT_SECRET &&
+  pinterestClientId() &&
+  pinterestClientSecret() &&
   process.env.PINTEREST_REDIRECT_URI &&
   /^[a-f0-9]{64}$/i.test(process.env.PINTEREST_TOKEN_ENCRYPTION_KEY || '')
 );
@@ -221,7 +223,7 @@ router.post('/pinterest/connect', protect, adminOnly, connectLimiter, async (req
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     });
     const url = new URL('https://www.pinterest.com/oauth/');
-    url.searchParams.set('client_id', process.env.PINTEREST_CLIENT_ID);
+    url.searchParams.set('client_id', pinterestClientId());
     url.searchParams.set('redirect_uri', process.env.PINTEREST_REDIRECT_URI);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('scope', pinterestScopes.join(','));
@@ -240,7 +242,7 @@ router.get('/pinterest/callback', async (req, res) => {
     const stateHash = crypto.createHash('sha256').update(state).digest('hex');
     const record = await PinterestOAuthState.findOneAndDelete({ stateHash });
     if (!record || record.expiresAt <= new Date()) return res.status(400).send('Pinterest authorization session expired. Return to Sylva Admin and reconnect.');
-    const credentials = Buffer.from(process.env.PINTEREST_CLIENT_ID + ':' + process.env.PINTEREST_CLIENT_SECRET).toString('base64');
+    const credentials = Buffer.from(pinterestClientId() + ':' + pinterestClientSecret()).toString('base64');
     const tokenResponse = await fetch('https://api.pinterest.com/v5/oauth/token', {
       method: 'POST',
       headers: { Authorization: 'Basic ' + credentials, 'Content-Type': 'application/x-www-form-urlencoded' },
