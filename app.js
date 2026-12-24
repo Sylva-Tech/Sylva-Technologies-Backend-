@@ -33,6 +33,7 @@ const aliexpressFulfillmentRoutes = require('./routes/aliexpressFulfillmentRoute
 const catalogueAIRoutes = require('./routes/catalogueAIRoutes');
 const marketingStudioRoutes = require('./routes/marketingStudioRoutes');
 const creatorStudioRoutes = require('./routes/creatorStudioRoutes');
+const sellerCreatorTikTokRoutes = require('./routes/sellerCreatorTikTokRoutes');
 const metaFacebookRoutes = require('./routes/metaFacebookRoutes');
 const marketingInboxRoutes = require('./routes/marketingInboxRoutes');
 const marketingTikTokRoutes = require('./routes/marketingTikTokRoutes');
@@ -442,6 +443,7 @@ app.use(
 
 app.use('/api/catalogue-ai', catalogueAIRoutes);
 app.use('/api/marketing-studio', marketingStudioRoutes);
+app.use('/api/creator-studio/tiktok', sellerCreatorTikTokRoutes);
 app.use('/api/creator-studio', creatorStudioRoutes);
 app.use('/api/marketing-inbox', marketingInboxRoutes);
 app.use('/api/marketing-tiktok', marketingTikTokRoutes);
