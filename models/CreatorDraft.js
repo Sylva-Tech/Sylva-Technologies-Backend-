@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const schema = new mongoose.Schema({
  owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+ productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
+ image: { type: String, default: '', maxlength: 2000 },
  businessName: { type: String, required: true, trim: true, maxlength: 120 },
  product: { type: String, required: true, trim: true, maxlength: 180 },
  details: { type: String, default: '', maxlength: 2000 },
