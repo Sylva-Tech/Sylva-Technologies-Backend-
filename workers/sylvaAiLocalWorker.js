@@ -35,14 +35,21 @@ let stopping = false;
 async function processJob(job) {
   console.info('[Sylva AI local worker] generating draft', { productId: job.productId, attempt: job.attempt });
   try {
-    const draft = await generateAliExpressProductContent({ ...job.product, targetField: 'all' });
-    await apiRequest('/api/internal/sylva-ai-worker/' + encodeURIComponent(job.productId) + '/complete', { leaseId: job.leaseId, draft });
+    const draft = await generateAliExpressProductContent({
+      ...job.product,
+      targetField: job.targetField || 'all',
+      skipWebResearch: job.jobType === 'product-edit' || undefined,
+      fastEdit: job.jobType === 'product-edit' || undefined,
+    });
+    await apiRequest('/api/internal/sylva-ai-worker/' + encodeURIComponent(job.productId) + '/complete', {
+      leaseId: job.leaseId, draft, jobType: job.jobType, editJobId: job.editJobId,
+    });
     console.info('[Sylva AI local worker] draft saved for admin review', { productId: job.productId, provider: draft.provider, model: draft.model });
   } catch (error) {
     console.error('[Sylva AI local worker] generation failed', { productId: job.productId, code: error.code || 'SYLVA_AI_LOCAL_WORKER_FAILED', message: String(error.message || '').slice(0, 180) });
     try {
       await apiRequest('/api/internal/sylva-ai-worker/' + encodeURIComponent(job.productId) + '/fail', {
-        leaseId: job.leaseId, code: error.code || 'SYLVA_AI_LOCAL_WORKER_FAILED', retryable: error.retryable !== false,
+        leaseId: job.leaseId, code: error.code || 'SYLVA_AI_LOCAL_WORKER_FAILED', retryable: error.retryable !== false, jobType: job.jobType, editJobId: job.editJobId,
       });
     } catch (reportError) {
       console.error('[Sylva AI local worker] could not report failure:', reportError.message);
